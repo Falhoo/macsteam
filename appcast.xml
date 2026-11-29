@@ -5,6 +5,23 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.13</title>
+      <pubDate>Sun, 29 Nov 2026 07:43:19 GMT</pubDate>
+      <sparkle:version>0.8.13</sparkle:version>
+      <sparkle:shortVersionString>0.8.13</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">OnlineFix games can connect again: their Photon apps live on OnlineFix&#x27;s own master server, and the fix now sends them there.
+
+- Photon games are pointed at `photonmaster.online-fix.me:5058`, which is where OnlineFix&#x27;s own plugin sends them. Photon&#x27;s public network never knew their app id, which is why every patched game was refused with `CustomAuthenticationFailed`.
+- The auth type and ticket are now the ones their server takes: the game&#x27;s own platform ticket, handed over exactly as its Play button does.
+- The game&#x27;s settings are kept pointed at their server even though the game rewrites them every time you go online.
+- The connection test no longer crashes the game at startup on Mono builds.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.13/macSteam-0.8.13.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="QZhRwKiDqYbKl6CJrw8/8P4J3iwvE9sCh9wTtiHjbdbJy+YHtc5nqGzvd38p/7mGaLxCJOnyS1KmTH0TGC7NDw=="
+                 length="90187628" />
+    </item>
+    <item>
       <title>Version 0.8.12</title>
       <pubDate>Sat, 28 Nov 2026 05:39:00 GMT</pubDate>
       <sparkle:version>0.8.12</sparkle:version>
