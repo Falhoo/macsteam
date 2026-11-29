@@ -5,6 +5,24 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.14</title>
+      <pubDate>Sun, 29 Nov 2026 09:37:59 GMT</pubDate>
+      <sparkle:version>0.8.14</sparkle:version>
+      <sparkle:shortVersionString>0.8.14</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">Online play through OnlineFix now connects: the fix names the region their master actually serves.
+
+- OnlineFix&#x27;s Photon server lists its regions as two app ids; a client that names one of them is a client connecting as that app. The fix now writes that app id as the region instead of leaving it empty, so the client stops guessing a name the server never listed — which was the `InvalidRegion` refusal every patched game hit.
+- The auth type is settled on their server rather than searched for: when their master says it does not take a type, the fix goes back to the type it does take and stays there.
+- A game that joins a room is no longer sent to an unreachable port: the game rewrites the game server&#x27;s port to an alternative one on every online attempt, and the fix now undoes that.
+- Fixed a startup crash on Mono games: the helper that starts the connection test could trip Mono&#x27;s own assertion while the runtime was still loading.
+- The connection test&#x27;s helper now keeps a small log in release builds, so a launch where it never started can be told apart from one where it was never asked.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.14/macSteam-0.8.14.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="sWimHwC3U8pZkwr+4CCidTu7zA/5cx69kIUIQrk70dPpISudB+ebxqxvY45TDdQr4LPyTEaJc+nhhVdQB0A0CA=="
+                 length="90343993" />
+    </item>
+    <item>
       <title>Version 0.8.13</title>
       <pubDate>Sun, 29 Nov 2026 07:43:19 GMT</pubDate>
       <sparkle:version>0.8.13</sparkle:version>
