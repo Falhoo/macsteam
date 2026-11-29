@@ -217,15 +217,55 @@ struct PhotonPatchTests {
         return url
     }
 
-    /// R.E.P.O.'s stock pair belongs to R.E.P.O., not to OnlineFix's shared app.
-    /// Treating it as shared made the auto-patch replace the game's own ids.
+    /// R.E.P.O.'s stock pair belongs to R.E.P.O. OnlineFix's master hosts it, but the
+    /// files carry the game's own app, so the auto-patch still replaces it.
     @Test
     func repoStockPairIsNotOnlineFixShared() {
-        for id in [PhotonIDs.realtime, PhotonIDs.voice] {
+        for id in [PhotonIDs.gamesOwnRealtime, PhotonIDs.gamesOwnVoice] {
             let candidate = PhotonPatch.Candidate(
                 file: URL(fileURLWithPath: "/tmp/photon"), id: id,
                 kind: .guid, settings: true)
             #expect(candidate.isOnlineFixShared == false)
+        }
+    }
+
+    /// A game half patched carries its own pair in one file and theirs in another.
+    /// That is one decision, not an unclear choice between four apps.
+    @Test
+    func aHalfPatchedGameIsStillPatched() {
+        let candidates = [
+            PhotonPatch.Candidate(file: URL(fileURLWithPath: "/g/resources.assets"),
+                      id: PhotonIDs.gamesOwnRealtime, kind: .guid, offset: 10, settings: true),
+            PhotonPatch.Candidate(file: URL(fileURLWithPath: "/g/resources.assets"),
+                      id: PhotonIDs.gamesOwnVoice, kind: .guid, offset: 50, settings: true),
+            PhotonPatch.Candidate(file: URL(fileURLWithPath: "/g/Assembly-CSharp.dll"),
+                      id: PhotonIDs.realtime, kind: .guid, offset: 100, settings: false),
+            PhotonPatch.Candidate(file: URL(fileURLWithPath: "/g/Assembly-CSharp.dll"),
+                      id: PhotonIDs.voice, kind: .guid, offset: 140, settings: false),
+        ]
+        let plan = PhotonPatch.plan(for: candidates, realtime: PhotonIDs.realtime,
+                                    voice: PhotonIDs.voice)
+        #expect(plan.skipped == nil)
+        // The settings pair is the stale one; the assembly already carries the target.
+        #expect(plan.changes.count == 2)
+        #expect(plan.changes.map(\.new).sorted() == [PhotonIDs.realtime,
+                                                     PhotonIDs.voice].sorted())
+        // An id from outside the list still leaves the choice unclear.
+        var unknown = candidates
+        unknown.append(PhotonPatch.Candidate(file: URL(fileURLWithPath: "/g/other.dll"),
+                                 id: "11111111-2222-4333-8444-555555555555",
+                                 kind: .guid, offset: 0, settings: false))
+        #expect(PhotonPatch.plan(for: unknown).skipped != nil)
+    }
+
+    /// Their own pair is what a fix writes, so it is shared.
+    @Test
+    func thePairOnlineFixHostsIsTheirSharedApp() {
+        for id in PhotonIDs.shared {
+            let candidate = PhotonPatch.Candidate(
+                file: URL(fileURLWithPath: "/tmp/photon"), id: id,
+                kind: .guid, settings: true)
+            #expect(candidate.isOnlineFixShared)
         }
     }
 

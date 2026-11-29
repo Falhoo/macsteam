@@ -182,7 +182,7 @@ struct FixBuildTests {
         try write("plugin", to: package.appendingPathComponent("Custom.dll"))
         try write("[Main]\nRealAppId=1\nFakeAppId=480\nPhotonIntegration=true\n",
                   to: package.appendingPathComponent("OnlineFix.ini"))
-        let own = [PhotonIDs.realtime, PhotonIDs.voice].map {
+        let own = [PhotonIDs.gamesOwnRealtime, PhotonIDs.gamesOwnVoice].map {
             PhotonPatch.Candidate(file: game.appendingPathComponent("resources.assets"),
                                   id: $0, kind: .guid, settings: true)
         }

@@ -30,7 +30,9 @@ enum Autopilot {
     static var owned: [String] { [dll, flag, log, warm] }
 
     enum Outcome: Equatable, Sendable {
-        case authenticated(region: String)
+        /// `inRoom` is true when a lobby was joined and a room could be made in it,
+        /// which is one step past being let in and the thing a friend joins.
+        case authenticated(region: String, inRoom: Bool = false)
         case refused(String)
         case timedOut(String)
         /// The shim never ran, or the game never reached Photon.
@@ -50,8 +52,9 @@ enum Autopilot {
 
         var summary: String {
             switch self {
-            case let .authenticated(region):
+            case let .authenticated(region, inRoom):
                 return "Photon authenticated the game"
+                    + (inRoom ? " and a lobby was joined" : "")
                     + (region.isEmpty ? "" : " in \(region)")
             case let .refused(cause):
                 return "Photon refused the connection: \(cause)"
@@ -174,7 +177,8 @@ enum Autopilot {
             switch parts[1] {
             case "ok":
                 // "ok already-connected" has no region; "ok Joined" is the state name.
-                return .authenticated(region: rest.hasPrefix("already") ? "" : region(in: text))
+                return .authenticated(region: rest.hasPrefix("already") ? "" : region(in: text),
+                                      inRoom: rest.contains("room=ok"))
             case "fail":
                 let cause = rest.split(separator: " ").first.map(String.init) ?? ""
                 if cause.hasPrefix("timeout") { return .timedOut(rest) }

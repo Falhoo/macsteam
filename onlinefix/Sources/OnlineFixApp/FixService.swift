@@ -322,13 +322,15 @@ enum FixService {
             ownsApp: log?.ownsApp ?? PhotonLog.ownsApp(appID: appID, folder: folder,
                                                        prefix: scan.prefix),
             log: log)
-        // An unowned game plays on OnlineFix's shared app, so its ids are the ones
-        // written; there is no ticket of its own to keep.
+        // OnlineFix's master server hosts their own two apps and nothing else: it answers
+        // any other app id with `InvalidRegion`. So the app ids and the server are one
+        // decision, and both follow from whether the game plays on their network.
+        // An unowned game, or one on their shared app, is patched to their pair.
         var authWritten: [String] = []
-        if plan.photonSwap, finalRoute.installsOnlineFix || finalRoute.kind == .customUnlicensed {
-            let shared = PhotonIDs.shared
-            let wanted = finalRoute.kind == .customUnlicensed && !shared.isEmpty
-                ? shared : [photonRealtime, photonVoice]
+        let onTheirNetwork = finalRoute.kind == .customUnlicensed
+            || (finalRoute.installsOnlineFix && !finalRoute.sharedIDs.isEmpty)
+        if plan.photonSwap, finalRoute.installsOnlineFix || onTheirNetwork {
+            let wanted = onTheirNetwork ? PhotonIDs.shared : [photonRealtime, photonVoice]
             let report = PhotonPatch.autoPatch(in: folder, realtime: wanted[0],
                                                voice: wanted.count > 1 ? wanted[1] : "")
             photonWritten = report.written
@@ -703,10 +705,12 @@ enum FixService {
     /// one it runs on. It is a setting, not a byte: the autopilot applies it at startup.
     private static func ensurePhotonMaster(_ recipe: inout FixRecipe, folder: URL,
                                            outcome: inout Outcome) {
-        guard PhotonMaster.applies(photonPatched: recipe.photonPatched ?? [],
-                                   keepRealAppID: recipe.keepRealAppID,
-                                   sharesAppID: !(recipe.photonIDs ?? []).isEmpty)
-        else { return }
+        // Their master hosts their own two apps only, so it is only the right server
+        // when those are the ids the game now carries.
+        let target = (recipe.photonIDs ?? []).map { $0.lowercased() }
+        guard !target.isEmpty, target.allSatisfy({ id in
+            PhotonIDs.shared.contains { $0.lowercased() == id }
+        }) else { return }
         guard PhotonMaster.apply(in: folder) else { return }
         let note = "Photon is reached through OnlineFix's own master server "
             + "(\(PhotonMaster.address)); its apps do not exist on Photon's network."

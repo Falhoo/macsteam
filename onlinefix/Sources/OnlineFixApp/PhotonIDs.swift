@@ -11,26 +11,32 @@ import Foundation
 
 enum PhotonIDs {
 
-    /// R.E.P.O.'s pair, which is the one place realtime and voice differ.
+    /// The pair OnlineFix's own apps are published under, and the only two their
+    /// master server hosts: it answers a game patched to any other app id with
+    /// `InvalidRegion`, whatever auth it is given. Read from their master's own
+    /// region list, which names its regions after these two ids.
     static let realtime = "99515094-45b7-4c98-ab70-a448c548c83d"
     static let voice = "dfc40a01-c3a4-4395-9707-b71118816d2b"
 
-    /// Every Photon app OnlineFix's packages publish, and whether it is a voice id.
-    /// The single ones belong to the other Photon games the original manager patches.
+    /// R.E.P.O.'s own pair, as `DataDirector.PhotonSetAppId` writes it into its
+    /// settings. A game carrying this pair asks Steam to vouch for its own app.
+    static let gamesOwnRealtime = "80449c66-0a91-49a5-acb6-ca805e84e605"
+    static let gamesOwnVoice = "9cb5e203-aa4b-4bed-9533-ac78b5672cb4"
+
+    /// Every Photon app a game may carry *before* it is patched, and whether it is a
+    /// voice id: OnlineFix's own pair, the pair R.E.P.O. sets for itself, and one more
+    /// their packages publish. Knowing all of them is what lets a second edit find the
+    /// field the first one already replaced.
     static let knownDefaults: [(id: String, voice: Bool)] = [
         (realtime, false),
         (voice, true),
-        ("80449c66-0a91-49a5-acb6-ca805e84e605", false),
-        ("9cb5e203-aa4b-4bed-9533-ac78b5672cb4", false),
+        (gamesOwnRealtime, false),
+        (gamesOwnVoice, true),
         ("f06cfaa3-c29b-4dba-a8ca-551f45bf9b6d", false),
     ]
 
-    /// The apps OnlineFix publishes for games other than R.E.P.O. R.E.P.O.'s own
-    /// pair is a game app, not a shared one: a ticket request against it is the
-    /// game asking for its own licence, not a game pointed at OnlineFix's app.
-    static var shared: [String] {
-        knownDefaults.filter { $0.id != realtime && $0.id != voice }.map { $0.id }
-    }
+    /// The pair to write into a game that plays on OnlineFix's apps.
+    static var shared: [String] { [realtime, voice] }
 
     /// Where a Unity game keeps its data, and the backups this makes.
     private static let backupSuffix = ".onlinefix-photon-backup"

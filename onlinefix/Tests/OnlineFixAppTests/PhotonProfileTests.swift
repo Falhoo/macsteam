@@ -20,7 +20,7 @@ final class PhotonProfileTests: XCTestCase {
         let profile = PhotonProfile.read(
             isPhoton: true,
             status: .init(isPhoton: true, missing: []),
-            candidates: [candidate(PhotonIDs.realtime)],
+            candidates: [candidate(PhotonIDs.gamesOwnRealtime)],
             log: evidence(["Getting Steam Auth Ticket..."]))
 
         XCTAssertEqual(profile.route, .steamAuth)
@@ -94,7 +94,8 @@ final class PhotonProfileTests: XCTestCase {
         let profile = PhotonProfile.read(
             isPhoton: true,
             status: .init(isPhoton: false, missing: []),
-            candidates: [candidate(PhotonIDs.realtime), candidate(PhotonIDs.voice)])
+            candidates: [candidate(PhotonIDs.gamesOwnRealtime),
+                         candidate(PhotonIDs.gamesOwnVoice)])
         XCTAssertEqual(profile.route, .steamAuth)
         XCTAssertFalse(profile.requestsSteamTicket)
         XCTAssertFalse(profile.usesSharedApp)

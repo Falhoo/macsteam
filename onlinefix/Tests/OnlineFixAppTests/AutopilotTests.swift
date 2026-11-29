@@ -119,37 +119,75 @@ import Testing
         #expect(PhotonMaster.apply(in: folder))
         #expect(PhotonMaster.address(in: folder)?.host == "photonmaster.online-fix.me")
         #expect(PhotonMaster.address(in: folder)?.port == 5058)
-        // Their master serves one region, by its own name.
-        #expect(PhotonMaster.address(in: folder)?.region == "ua.onlinefix")
+        // One line, and nothing else: the region comes from their master's own list.
+        let written = try String(contentsOf: folder.appendingPathComponent(PhotonMaster.file),
+                                 encoding: .utf8)
+        #expect(written == "photonmaster.online-fix.me:5058")
         // A second install says nothing new about it.
         #expect(!PhotonMaster.apply(in: folder))
         PhotonMaster.remove(from: folder)
         #expect(PhotonMaster.address(in: folder) == nil)
     }
 
-    /// Which fix gets their master: one on their shared app, not one on Photon's.
+    /// Only a game patched onto their own two apps gets their master: it hosts no
+    /// other app id, and answers the rest with `InvalidRegion`.
     @Test func onlyAGameOnTheirSharedAppIsRerouted() {
-        let patched = ["Game_Data/Managed/Assembly-CSharp.dll"]
-        #expect(PhotonMaster.applies(photonPatched: patched, keepRealAppID: false,
-                                     sharesAppID: true))
-        // It keeps its own app id, so its app exists on Photon's network.
-        #expect(!PhotonMaster.applies(photonPatched: patched, keepRealAppID: true,
-                                      sharesAppID: true))
-        // Its own id was left in place, so the shared app is not what it uses.
-        #expect(!PhotonMaster.applies(photonPatched: patched, keepRealAppID: false,
-                                      sharesAppID: false))
+        #expect(PhotonMaster.applies(ids: PhotonIDs.shared))
+        #expect(PhotonMaster.applies(ids: [PhotonIDs.realtime]))
+        #expect(PhotonMaster.applies(ids: PhotonIDs.shared.map { $0.uppercased() }))
+        // The game's own pair exists on Photon's network, so it stays there.
+        #expect(!PhotonMaster.applies(ids: [PhotonIDs.gamesOwnRealtime,
+                                            PhotonIDs.gamesOwnVoice]))
+        #expect(!PhotonMaster.applies(ids: [PhotonIDs.realtime, PhotonIDs.gamesOwnVoice]))
         // Nothing patched: nothing to reroute.
-        #expect(!PhotonMaster.applies(photonPatched: [], keepRealAppID: false,
-                                      sharesAppID: true))
+        #expect(!PhotonMaster.applies(ids: []))
+    }
+
+    /// Their master names its regions after its own two apps, and turns away anything
+    /// else with `InvalidRegion`. That is the answer a mis-set app id gets.
+    @Test func theirMastersRegionRefusalIsItsOwnFailure() {
+        let evidence = PhotonLog.classify(
+            message: "InvalidRegion", returnCode: 32756,
+            text: "OperationResponse 230: ReturnCode: 32756 ()")
+        #expect(evidence == .regionRefused)
+        #expect(!PhotonAuth.modes(in: URL(fileURLWithPath: "/tmp")).isEmpty
+                ? PhotonAuth.nextMode(after: evidence, current: .custom,
+                                      in: URL(fileURLWithPath: "/tmp")) == nil
+                : true)
+    }
+
+    /// A lobby joined is worth saying: it is one step past being let in, and it is
+    /// what a friend joins.
+    @Test func aJoinedLobbyIsSaid() throws {
+        let folder = try folder([])
+        try Autopilot.log.write(to: folder.appendingPathComponent(Autopilot.log),
+                                atomically: true, encoding: .utf8)
+        let written = """
+        09:00:01 start base=S:\\game
+        09:00:05 ok ConnectedToMasterServer room=ok
+        """
+        try written.write(to: folder.appendingPathComponent(Autopilot.log),
+                          atomically: true, encoding: .utf8)
+        let outcome = try #require(Autopilot.outcome(in: folder))
+        #expect(outcome.isAuthenticated)
+        #expect(outcome.summary.contains("lobby"))
+        // A room that could not be made is a detail, not a verdict.
+        try """
+        09:00:01 start base=S:\\game
+        09:00:05 ok ConnectedToMasterServer room=fail room-timeout
+        """.write(to: folder.appendingPathComponent(Autopilot.log), atomically: true,
+                  encoding: .utf8)
+        let plain = try #require(Autopilot.outcome(in: folder))
+        #expect(plain.isAuthenticated)
+        #expect(!plain.summary.contains("lobby"))
     }
 
     @Test func theAddressIsReadBackTheWayItWasWritten() throws {
         let folder = try folder([])
-        try PhotonMaster.written.write(to: folder.appendingPathComponent(PhotonMaster.file),
+        try PhotonMaster.address.write(to: folder.appendingPathComponent(PhotonMaster.file),
                                        atomically: true, encoding: .utf8)
         let address = try #require(PhotonMaster.address(in: folder))
         #expect(address.host == PhotonMaster.host)
         #expect(address.port == PhotonMaster.port)
-        #expect(address.region == PhotonMaster.region)
     }
 }

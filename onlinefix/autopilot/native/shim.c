@@ -137,31 +137,61 @@ static DWORD WINAPI boot(LPVOID unused) {
     if (!thread) { note("attach failed"); return 0; }
     note("attached");
 
+    /* Mono answers the string API only once corlib is in, and asserts (rather than
+       throwing) when it is not: object.c "condition `klass' not met" crashed the game
+       when this ran at the first possible moment. So a throwaway string is used as the
+       readiness test and nothing else is touched until it comes back. */
+    void* probe = NULL;
+    for (int i = 0; i < 2400; i++) {
+        if (mono.string_new) probe = mono.string_new(domain, "probe");
+        if (probe) break;
+        Sleep(50);
+    }
+    if (!probe) { note("no string API"); return 0; }
+
     int status = 0;
-    /* not refonly: this image is to run, and copy=1 so Mono owns the bytes */
-    void* image = mono.image_from_data((char*)payload_bytes, payload_length, 1, &status, 0,
-                                      "MacsteamAutopilot.dll");
+    void* image = NULL;
+    void* assembly = NULL;
+    void* klass = NULL;
+    void* method = NULL;
+    /* The assembly set is also still filling in this early, so the lookups are retried
+       rather than trusted on the first answer. */
+    for (int i = 0; i < 240 && (!method); i++) {
+        if (!image) {
+            /* not refonly: this image is to run, and copy=1 so Mono owns the bytes */
+            image = mono.image_from_data((char*)payload_bytes, payload_length, 1, &status, 0,
+                                         "MacsteamAutopilot.dll");
+        }
+        if (image && !assembly) {
+            assembly = mono.assembly_load_from_full(image, "MacsteamAutopilot.dll", &status, 0);
+        }
+        if (assembly && !klass) klass = mono.class_from_name(image, "Macsteam", "Autopilot");
+        if (klass) method = mono.method_from_name(klass, "Run", 1);
+        if (!method) Sleep(250);
+    }
     if (!image) { note("image failed"); return 0; }
-
-    void* assembly = mono.assembly_load_from_full(image, "MacsteamAutopilot.dll", &status, 0);
     if (!assembly) { note("assembly failed"); return 0; }
-
-    void* klass = mono.class_from_name(image, "Macsteam", "Autopilot");
     if (!klass) { note("class missing"); return 0; }
-
-    void* method = mono.method_from_name(klass, "Run", 1);
     if (!method) { note("method missing"); return 0; }
 
     /* The folder is handed over rather than discovered on the managed side: an
        assembly loaded from memory has no location, so AppDomain.BaseDirectory is
        null there and the path has to come from here, where the DLL's own path is. */
-    if (!mono.string_new) { note("no string API"); return 0; }
     void* folder = mono.string_new(domain, g_folder);
     if (!folder) { note("no folder string"); return 0; }
 
+    note("invoking");
     void* exc = NULL;
     void* params[1] = { folder };
     mono.runtime_invoke(method, NULL, params, &exc);
+    /* A run that threw early can be one the runtime was not ready for; the payload is
+       safe to start again, and only the last answer is reported. */
+    for (int i = 0; i < 3 && exc; i++) {
+        void* again = NULL;
+        Sleep(2000);
+        mono.runtime_invoke(method, NULL, params, &again);
+        exc = again;
+    }
     if (exc && mono.object_to_string && mono.string_to_utf8) {
         void* text_exc = NULL;
         void* text = mono.object_to_string(exc, &text_exc);
@@ -180,7 +210,9 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(self);
         find_folder((HMODULE)self);
+        note("loaded");
         HANDLE thread = CreateThread(NULL, 0, boot, NULL, 0, NULL);
+        if (!thread) note("no thread");
         if (thread) CloseHandle(thread);
     }
     return TRUE;

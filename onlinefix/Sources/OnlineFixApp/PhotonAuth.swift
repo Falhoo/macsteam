@@ -199,14 +199,18 @@ enum PhotonAuth {
 
     // MARK: - Applying
 
-    /// The mode an unowned Photon game should use. OnlineFix's own apps are
-    /// registered for Steam auth against Spacewar (480), and every account can get a
-    /// 480 ticket, so `steam` is the one that fits them. An assembly whose enum has no
-    /// Steam member is left with custom auth.
+    /// The mode an unowned Photon game should use: custom auth.
+    ///
+    /// Their master server does not check the ticket, but it does not accept `None`
+    /// either - that is what a client with no auth values sends, and it answers
+    /// "Authentication type 'None' not supported". `custom` keeps the game's own
+    /// platform ticket in place and tells the master it is a custom login, which is
+    /// what OnlineFix's own plugin does by forcing the enum to `Custom` on every
+    /// authenticate. An assembly with no `Custom` member falls back to Steam.
     static func unlicensedMode(in gameFolder: URL) -> Mode? {
         let infos = inspect(gameFolder: gameFolder).filter(\.canPatch)
-        if infos.contains(where: { $0.steam != nil }) { return .steam }
-        return infos.isEmpty ? nil : .custom
+        if infos.contains(where: { $0.custom != nil }) { return .custom }
+        return infos.isEmpty ? nil : .steam
     }
 
     /// Turns the auth-type patch on or off. Returns the files written.
@@ -548,7 +552,8 @@ extension PhotonAuth {
             // keeps a set of what has been tried, so this cannot ping-pong.
             return usable.first { $0 == (current == .steam ? .custom : .steam) }
                 ?? usable.first { $0 != .none }
-        case .appIDRefused:
+        case .appIDRefused, .regionRefused:
+            // The server hosts another app id, which no auth type changes.
             return nil
         case .authRefused:
             // Nothing more specific: only change the type if it has not been tried.

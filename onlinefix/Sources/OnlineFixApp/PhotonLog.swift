@@ -35,6 +35,9 @@ enum PhotonLog {
             case ticketRejected
             /// Photon refused the app id itself.
             case appIDRefused
+            /// The server does not host the app id at all: OnlineFix's own master answers
+            /// `InvalidRegion` for anything that is not one of its two apps.
+            case regionRefused
             /// The app does not accept the auth type the client sent: "Authentication
             /// type not supported" means the app is registered for another one.
             case authTypeRefused
@@ -47,6 +50,7 @@ enum PhotonLog {
             case .none: return "Photon's log shows no refusal"
             case .ticketRejected: return "Photon refused the Steam ticket"
             case .appIDRefused: return "Photon refused the app id"
+            case .regionRefused: return "The server does not host this app id"
             case .authTypeRefused: return "Photon does not accept the auth type used"
             case .authRefused: return "Photon refused the connection"
             }
@@ -73,6 +77,10 @@ enum PhotonLog {
             case .appIDRefused:
                 text += " The app id the game connected with is not one Photon accepts for "
                     + "this game, so no player reaches a room."
+            case .regionRefused:
+                text += " The server answered `InvalidRegion`, which is how OnlineFix's own "
+                    + "master turns away an app id it does not host: it hosts two, and both "
+                    + "are theirs."
             case .authTypeRefused:
                 text += " The app is registered for a different authentication type, so the "
                     + "credentials were refused before any room was joined. Which type it "
@@ -97,6 +105,9 @@ enum PhotonLog {
             case .appIDRefused:
                 return "Use OnlineFix's Photon app id: install its Photon patch, or replace "
                     + "the id in the game's own files."
+            case .regionRefused:
+                return "The game has to run on OnlineFix's own app ids to be hosted there, so "
+                    + "repair the fix and let it write them."
             case .authTypeRefused:
                 return "Match the app to the credentials: an unowned game plays on OnlineFix's "
                     + "shared app with the custom auth the fix writes, and an owned one on the "
@@ -356,6 +367,10 @@ enum PhotonLog {
         // the type itself, before any ticket was checked. It outranks the token rule:
         // OnlineFix's apps put the words "custom auth" in the same message.
         if said.contains("authenticationtype") { return .authTypeRefused }
+        // Their master's way of saying it hosts another app, and its refusal of the
+        // ticket a game made up for itself.
+        if said.contains("invalidregion") { return .regionRefused }
+        if said.contains("online-fix.meserverrejectedauthentication") { return .ticketRejected }
         // Photon's DisconnectCause spells a refused custom login
         // "CustomAuthenticationFailed". The custom provider is what hands Steam's ticket
         // over, so that cause is the ticket being refused, not the type.

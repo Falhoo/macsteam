@@ -142,8 +142,8 @@ enum PhotonProfile {
         profile.requestsSteamTicket = log?.requestsSteamTicket ?? false
 
         let steamAuthPair = profile.appIDs.contains { id in
-            id.caseInsensitiveCompare(PhotonIDs.realtime) == .orderedSame
-                || id.caseInsensitiveCompare(PhotonIDs.voice) == .orderedSame
+            id.caseInsensitiveCompare(PhotonIDs.gamesOwnRealtime) == .orderedSame
+                || id.caseInsensitiveCompare(PhotonIDs.gamesOwnVoice) == .orderedSame
         }
         if log?.ownsApp == false {
             profile.route = .customUnlicensed

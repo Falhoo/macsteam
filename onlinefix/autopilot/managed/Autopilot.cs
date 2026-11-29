@@ -24,6 +24,11 @@ namespace Macsteam {
 
         static string _folder;
         static string _log;
+        /// What the file beside the game asked of the auth: "" for our own custom
+        /// values, `game` to leave the game's own alone, or `ticket:<text>`.
+        static string _auth = "";
+        /// The region the game should put in a lobby it makes, when the file names one.
+        static string _lobbyRegion = "";
 
         /// Entry point, called by the shim on a worker thread. The folder is passed in:
         /// the assembly is loaded from memory, so it has no location of its own.
@@ -43,6 +48,13 @@ namespace Macsteam {
                 Type photon = WaitForPhoton(120);
                 if (photon == null) { Say("fail no-photon"); return; }
                 Say("photon " + photon.Assembly.GetName().Name);
+                // A one-off reading of what the game's own Steam side answers, for
+                // working out why a menu will not open a lobby.
+                if (File.Exists(Path.Combine(_folder, "macsteam-autopilot.probe"))) {
+                    WaitForEngine();
+                    Say("probe steam-valid " + ProbeValid());
+                    Say("probe lobby " + ProbeLobby());
+                }
 
                 if (!asked) {
                     // Not a test: the game needs its settings pointed at their master
@@ -63,7 +75,28 @@ namespace Macsteam {
                 if (IsOn(photon)) { Say("ok already-connected"); return; }
 
                 Say("settings " + Text(photon, "AppSettings", "PhotonServerSettings", null));
+                // OnlineFix's plugin forces the auth type to Custom on every
+                // OpAuthenticate. Photon sends "None" when there are no auth values at
+                // all, and their master answers that with "Authentication type 'None'
+                // not supported", so the client is given Custom auth values of its own.
+                // The game's own auth values are the ones their master accepts: a
+                // client with none is answered "Authentication type 'None' not
+                // supported", and any invented ticket is answered "Online-Fix.Me
+                // server rejected authentication". Only the values the platform
+                // itself hands over pass. `custom` and `game` are for trying that out
+                // by hand; the product leaves the game's own in place.
+                if (_auth != "game" && !_auth.StartsWith("ticket:")) UsePlatformAuth();
+                Say("auth game " + AuthDump(photon));
+                if (_auth.StartsWith("ticket:")) {
+                    UseCustomAuth(photon, _auth.Substring(7));
+                }
                 Set(photon, "NickName", "macSteam");
+                // Photon explains itself in its own debug output, and that is where the
+                // region list and the master's answers end up. It is switched on for this
+                // attempt only, and its lines are copied out afterwards.
+                object peer = Get(photon, "NetworkingClient", null);
+                peer = peer == null ? null : Get(peer.GetType(), "LoadBalancingPeer", peer);
+                if (peer != null) SetEnum(peer, "DebugOut", "ALL");
                 Say("connecting");
 
                 // A refusal within the first seconds of an engine can be the game still
@@ -72,22 +105,144 @@ namespace Macsteam {
                 for (int attempt = 0; attempt < 2; attempt++) {
                     Invoke(photon, "ConnectUsingSettings", new object[0]);
                     outcome = Follow(photon, 45);
-                    Say(outcome);
                     if (outcome.StartsWith("ok")) break;
                     if (outcome.Contains("timeout")) break;
                     if (!EarlyInEngine()) break;
                     Thread.Sleep(TimeSpan.FromSeconds(12));
                     if (IsOn(photon)) { outcome = "ok already-connected"; break; }
                 }
-                if (!outcome.StartsWith("ok")) return;
+                if (!outcome.StartsWith("ok")) { Say(outcome); return; }
+                // Being let in is not yet playing: the game makes a lobby as soon as it
+                // can, and a lobby is what a friend joins. It is asked for too, so the
+                // answer covers the whole way in rather than the first door.
+                outcome += " room=" + MakeRoom(photon);
+                Say(outcome);
+                Say("log " + string.Join(" | ", PhotonLogTail().ToArray()));
 
                 // Leave it as found: a connection held open would block the player's own.
                 Thread.Sleep(TimeSpan.FromSeconds(1));
                 Invoke(photon, "Disconnect", new object[0]);
+                // The player's own connection follows, so the settings are left alone.
+                _keep = false;
                 Say("done");
             } catch (Exception e) {
                 Say("fail exception " + e.GetType().Name + ": " + e.Message);
             }
+        }
+
+        /// Whether the game's Steamworks is up, which is what a lobby needs first.
+        static string ProbeValid() {
+            try {
+                Type client = FindType("Steamworks.SteamClient");
+                object value = client == null ? null : Get(client, "IsValid", null);
+                return value == null ? "no-type" : value.ToString();
+            } catch (Exception e) { return e.GetType().Name + " " + e.Message; }
+        }
+
+        /// Creating a lobby through the game's own Steamworks, the call its Play button
+        /// makes. Being unable to is what keeps a player in the menu.
+        static string ProbeLobby() {
+            try {
+                Type matchmaking = FindType("Steamworks.SteamMatchmaking");
+                if (matchmaking == null) return "no-type";
+                MethodInfo create = null;
+                foreach (MethodInfo method in matchmaking.GetMethods(
+                             BindingFlags.Public | BindingFlags.Static)) {
+                    if (method.Name == "CreateLobbyAsync") create = method;
+                }
+                if (create == null) return "no-method";
+                ParameterInfo[] parameters = create.GetParameters();
+                object[] args = new object[parameters.Length];
+                // The first parameter is a value of an enum by another name (an int
+                // under the hood), and Enum.Parse refuses a non-enum type.
+                Type roomType = parameters[0].ParameterType;
+                if (roomType.IsEnum) {
+                    args[0] = Enum.Parse(roomType, "Public");
+                } else {
+                    args[0] = 1;  // Public
+                }
+                for (int i = 1; i < args.Length; i++) args[i] = 4;
+                object task = create.Invoke(null, args);
+                if (task == null) return "no-task";
+                PropertyInfo isCompleted = task.GetType().GetProperty("IsCompleted");
+                for (int i = 0; i < 200; i++) {
+                    if (isCompleted != null && (bool)isCompleted.GetValue(task, null)) break;
+                    Thread.Sleep(100);
+                }
+                object result = task.GetType().GetProperty("Result").GetValue(task, null);
+                if (result == null) return "fail null-lobby";
+                object id = Get(result.GetType(), "Id", result);
+                return "ok lobby=" + (id == null ? "?" : id.ToString());
+            } catch (Exception e) {
+                Exception inner = e;
+                while (inner.InnerException != null) inner = inner.InnerException;
+                return "fail " + inner.GetType().Name + " " + inner.Message;
+            }
+        }
+
+        /// The game's own lobby step: a lobby, then a room in it. What the room is
+        /// called does not matter; that it can be made does.
+        static string MakeRoom(Type photon) {
+            try {
+                MethodInfo join = photon.GetMethod("JoinLobby",
+                    new[] { FindType("Photon.Realtime.TypedLobby") });
+                if (join != null) {
+                    join.Invoke(null, new object[] { null });
+                    if (!WaitFor(photon, "InLobby", 10)) return "fail lobby-timeout";
+                    Say("lobby joined");
+                }
+                Type options = FindType("Photon.Realtime.RoomOptions");
+                if (options == null) return "fail no-room-options";
+                // CreateRoom(string, RoomOptions, TypedLobby, string[]): only the name is
+                // given, so the rest are nulls and the defaults apply.
+                MethodInfo create = null;
+                foreach (MethodInfo method in photon.GetMethods(BindingFlags.Public | BindingFlags.Static)) {
+                    if (method.Name == "CreateRoom" && method.GetParameters().Length == 4) {
+                        create = method;
+                        break;
+                    }
+                }
+                if (create == null) return "fail no-create-room";
+                create.Invoke(null, new object[] { "macSteam", Activator.CreateInstance(options),
+                                                   null, null });
+                if (!WaitFor(photon, "InRoom", 15)) {
+                    return "fail room-timeout " + Text(photon, "DisconnectedCause", "NetworkingClient", null);
+                }
+                return "ok room=" + (Get(photon, "CurrentRoom", null) == null ? "?" : "made");
+            } catch (Exception e) { return "fail " + e.GetType().Name + " " + e.Message; }
+        }
+
+        /// Waits for a bool property to read true.
+        static bool WaitFor(Type type, string name, int seconds) {
+            for (int i = 0; i < seconds * 10; i++) {
+                object value = Get(type, name, null);
+                if (value is bool && (bool)value) return true;
+                Thread.Sleep(100);
+            }
+            return false;
+        }
+
+        /// Gives the client Custom auth values. The type is read from the assembly rather
+        /// than assumed, and the user id is ours: their master only needs a name.
+        static void UseCustomAuth(Type photon, string ticket) {
+            try {
+                Type values = null;
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) {
+                    values = assembly.GetType("Photon.Realtime.AuthenticationValues", false);
+                    if (values != null) break;
+                }
+                if (values == null) { Say("auth no-type"); return; }
+                object auth = Activator.CreateInstance(values);
+                SetOn(auth, "UserId", "macSteam");
+                SetEnum(auth, "AuthType", "Custom");
+                if (ticket != null && ticket.Length > 0) {
+                    MethodInfo add = values.GetMethod("AddAuthParameter",
+                        new[] { typeof(string), typeof(string) });
+                    if (add != null) add.Invoke(auth, new object[] { "ticket", ticket });
+                }
+                Set(photon, "AuthValues", auth);
+                Say("auth custom user=macSteam ticket=" + (ticket == null ? "-" : ticket));
+            } catch (Exception e) { Say("auth " + e.GetType().Name); }
         }
 
         /// Points the client at OnlineFix's master server.
@@ -105,10 +260,23 @@ namespace Macsteam {
                 string host = text.Substring(0, colon);
                 string rest = text.Substring(colon + 1);
                 string region = "";
+                string appId = "";
+                string auth = "";
+                string lobbyRegion = "";
                 int newline = rest.IndexOf('\n');
                 if (newline >= 0) {
-                    region = rest.Substring(newline + 1).Trim();
+                    string extra = rest.Substring(newline + 1);
                     rest = rest.Substring(0, newline).Trim();
+                    extra = extra.Replace("\r", "");
+                    int second = extra.IndexOf('\n');
+                    region = (second < 0 ? extra : extra.Substring(0, second)).Trim();
+                    string third = second < 0 ? "" : extra.Substring(second + 1);
+                    int thirdBreak = third.IndexOf('\n');
+                    appId = (thirdBreak < 0 ? third : third.Substring(0, thirdBreak)).Trim();
+                    string fourth = thirdBreak < 0 ? "" : third.Substring(thirdBreak + 1);
+                    int fourthBreak = fourth.IndexOf('\n');
+                    auth = (fourthBreak < 0 ? fourth : fourth.Substring(0, fourthBreak)).Trim();
+                    lobbyRegion = fourthBreak < 0 ? "" : fourth.Substring(fourthBreak + 1).Trim();
                 }
                 int port;
                 if (!int.TryParse(rest, out port)) return;
@@ -128,6 +296,7 @@ namespace Macsteam {
                 object app = Get(settings.GetType(), "AppSettings", settings);
                 Say("master app " + (app == null ? "null" : "found"));
                 if (app == null) return;
+                Say("dump before " + Dump(app));
 
                 // Their master wants the region named in the Authenticate request
                 // ("Missing value 210"), so the client is kept on the name-server flow
@@ -141,11 +310,188 @@ namespace Macsteam {
                 // The region their master serves. A client that asks for none is refused
                 // with `InvalidRegion`, so it is asked for by name.
                 SetOn(app, "FixedRegion", region);
-                Say("master region " + region);
-                Say("master " + host + ":" + port + (region.Length > 0 ? " region=" + region : ""));
+                // Their master names its regions after the game's own app id, so the app
+                // id it authenticates is that same id, not OnlineFix's shared one.
+                if (appId.Length > 0) SetOn(app, "AppIdRealtime", appId);
+                _auth = auth;
+                Say("auth from file '" + auth + "'");
+                Say("master " + host + ":" + port + " region=" + region);
+                Say("dump after " + Dump(app));
+                // Photon explains itself at this level, and the game's own log is then
+                // diagnosable from a single ordinary launch. It is set on the settings,
+                // which the client copies on every connect, rather than on the client
+                // the game throws away and makes again.
+                SetEnum(app, "NetworkLogging", "ALL");
+                // The lobby the game makes carries a region name, and it is what a
+                // gameserver is chosen by. Its own field is the one that fills it.
+                if (lobbyRegion.Length > 0) { _lobbyRegion = lobbyRegion; SetLobbyRegion(lobbyRegion); }
+                Say("probe steam-valid placeholder");
+                Keep(photon, host, port, region, appId);
             } catch (Exception e) {
                 Say("fail master " + e.GetType().Name);
             }
+        }
+
+        /// Lets the game fill in its own auth values, exactly as its lobby screen would:
+        /// the platform hands over a user id and a ticket, and the patched enum reads it
+        /// as custom auth.
+        static void UsePlatformAuth() {
+            try {
+                Type manager = FindType("Platforms.PlatformManager");
+                if (manager == null) { Say("platform no-type"); return; }
+                FieldInfo field = manager.GetField("instance",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                object instance = field == null ? null : field.GetValue(null);
+                if (instance == null) { Say("platform no-instance"); return; }
+                MethodInfo method = manager.GetMethod("SetPhotonAuthTicket",
+                    BindingFlags.Public | BindingFlags.Instance);
+                if (method == null) { Say("platform no-method"); return; }
+                method.Invoke(instance, null);
+                Say("platform ticket set");
+            } catch (Exception e) { Say("platform " + e.GetType().Name + " " + e.Message); }
+        }
+
+        static Type FindType(string fullName) {
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) {
+                try {
+                    Type type = assembly.GetType(fullName, false);
+                    if (type != null) return type;
+                } catch { }
+            }
+            return null;
+        }
+
+        /// The auth values the game has set up, if any: what its own connect would send.
+        static string AuthDump(Type photon) {
+            try {
+                object values = Get(photon, "AuthValues", null);
+                return values == null ? "none" : Dump(values);
+            } catch { return "?"; }
+        }
+
+        /// The lines the game's own log wrote during this attempt. Unity keeps one log
+        /// per game under `LocalLow`, beside the prefix's `Roaming` folder.
+        static List<string> PhotonLogTail() {
+            var found = new List<string>();
+            try {
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string low = Path.GetFullPath(Path.Combine(local, "..", "LocalLow"));
+                if (!Directory.Exists(low)) return found;
+                string newest = null;
+                DateTime when = DateTime.MinValue;
+                foreach (string file in Directory.GetFiles(low, "Player.log", SearchOption.AllDirectories)) {
+                    DateTime stamp = File.GetLastWriteTimeUtc(file);
+                    if (stamp <= when) continue;
+                    when = stamp;
+                    newest = file;
+                }
+                if (newest == null) return found;
+                string[] lines;
+                using (var stream = new FileStream(newest, FileMode.Open, FileAccess.Read,
+                                                   FileShare.ReadWrite)) {
+                    using (var reader = new StreamReader(stream)) {
+                        lines = reader.ReadToEnd().Split(new[] { '\n' },
+                                                         StringSplitOptions.RemoveEmptyEntries);
+                    }
+                }
+                int from = Math.Max(0, lines.Length - 80);
+                for (int i = from; i < lines.Length; i++) {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0 || line.Length > 160) continue;
+                    string lower = line.ToLowerInvariant();
+                    if (lower.Contains("photon") || lower.Contains("region")
+                        || lower.Contains("authentic") || lower.Contains("master")
+                        || lower.Contains("disconnect")) {
+                        found.Add(line);
+                    }
+                }
+            } catch { }
+            return found;
+        }
+
+        /// Every field of the settings as the client would see them. What the client
+        /// sends is decided by these, so guessing at any of them wastes a launch.
+        static string Dump(object target) {
+            var parts = new List<string>();
+            try {
+                foreach (FieldInfo field in target.GetType().GetFields(
+                             BindingFlags.Public | BindingFlags.Instance)) {
+                    object value;
+                    try { value = field.GetValue(target); } catch { continue; }
+                    string text = value == null ? "null" : value.ToString();
+                    if (text.Length > 48) text = text.Substring(0, 48);
+                    parts.Add(field.Name + "=" + text);
+                }
+            } catch { }
+            return string.Join(" ", parts.ToArray());
+        }
+
+        /// `DataDirector.networkRegion`: the region the game writes into the lobby it
+        /// makes and into the settings just before it connects.
+        static void SetLobbyRegion(string region) {
+            try {
+                Type director = FindType("DataDirector");
+                if (director == null) { Say("lobby-region no-type"); return; }
+                object instance = Get(director, "instance", null);
+                if (instance == null) { Say("lobby-region no-instance"); return; }
+                FieldInfo field = director.GetField("networkRegion",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (field == null) { Say("lobby-region no-field"); return; }
+                if (region.Equals(field.GetValue(instance) as string)) return;
+                field.SetValue(instance, region);
+                Say("lobby-region " + region + " now '" + field.GetValue(instance) + "'");
+            } catch (Exception e) { Say("lobby-region " + e.GetType().Name); }
+        }
+
+        /// Their address has to *stay* set. The game rewrites `Server` and `Port` from
+        /// its own debug panel every time it goes online (`DataDirector.PhotonSetAppId`),
+        /// always to nothing and zero, so a setting written once is wiped the moment a
+        /// player presses Play. Input for it is a field that is empty by default, not a
+        /// literal that could be patched, so it is simply put back as often as it is
+        /// taken: 300 ms is far less than a connection takes.
+        static bool _keep;
+        static void Keep(Type photon, string host, int port, string region, string appId) {
+            _keep = true;
+            var thread = new Thread(delegate() {
+                for (int i = 0; i < 1200 && _keep; i++) {
+                    Thread.Sleep(300);
+                    try { Reapply(photon, host, port, region, appId); } catch { }
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        static void Reapply(Type photon, string host, int port, string region, string appId) {
+            object settings = ServerSettings(photon);
+            if (settings == null) return;
+            object app = Get(settings.GetType(), "AppSettings", settings);
+            if (app == null) return;
+            Type type = app.GetType();
+            string before = (Get(type, "Server", app) as string) ?? "";
+            string beforeApp = (Get(type, "AppIdRealtime", app) as string) ?? "";
+            if (!host.Equals(before)) {
+                SetOn(app, "Server", host);
+                Say("re-set server (was '" + before + "') region=" + region + " app='" + beforeApp + "'");
+            }
+            object currentPort = Get(type, "Port", app);
+            if (!(currentPort is int) || (int)currentPort != port) SetOn(app, "Port", port);
+            if (!region.Equals(Get(type, "FixedRegion", app) as string)) {
+                SetOn(app, "FixedRegion", region);
+            }
+            // The lobby the game makes carries this, and a joiner reads the region
+            // back out of it, so the game's own field has to say it too.
+            if (region.Length > 0
+                && !region.Equals(Get(type, "FixedRegion", app) as string)) {
+                SetOn(app, "FixedRegion", region);
+            }
+            object nameServer = Get(type, "UseNameServer", app);
+            if (!(nameServer is bool) || !(bool)nameServer) SetOn(app, "UseNameServer", true);
+            // The game also puts its own app ids back, which exist on Photon's network
+            // but not on theirs.
+            if (appId.Length > 0 && !appId.Equals(beforeApp)) SetOn(app, "AppIdRealtime", appId);
+            // The game clears it, so it is put back as often as it is taken.
+            if (_lobbyRegion.Length > 0) SetLobbyRegion(_lobbyRegion);
         }
 
         /// How long the engine has to have been running before Photon is touched, in

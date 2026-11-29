@@ -88,8 +88,8 @@ enum PhotonRoute {
         // exists. Without this, a fresh install with a generic Custom.dll package
         // looks like custom auth and gets the BepInEx chain that Unity 6 hangs on.
         let steamAuthPair = candidates.contains { candidate in
-            candidate.id.caseInsensitiveCompare(PhotonIDs.realtime) == .orderedSame
-                || candidate.id.caseInsensitiveCompare(PhotonIDs.voice) == .orderedSame
+            candidate.id.caseInsensitiveCompare(PhotonIDs.gamesOwnRealtime) == .orderedSame
+                || candidate.id.caseInsensitiveCompare(PhotonIDs.gamesOwnVoice) == .orderedSame
         }
 
         var reasons: [String] = []

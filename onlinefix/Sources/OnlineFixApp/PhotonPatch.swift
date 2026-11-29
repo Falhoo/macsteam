@@ -112,6 +112,10 @@ enum PhotonPatch {
         "dlllist.txt", "winmm.dll", "winhttp.dll", "version.dll", "dinput8.dll",
         "custom.dll", "custom.net", "steamoverlay64.dll", "d3d9.dll", "d3d11.dll",
         "bepinex.preloader.dll", "doorstop_config.ini", "launchoptions.vdf",
+        // Our own notes beside the game. They name app ids, and a scan that read them
+        // would report the game carrying ids it does not use.
+        "macsteam-photon-master.txt", "macsteam-autopilot.log", "macsteam-shim.log",
+        "macsteam-autopilot.on", "macsteam-autopilot.warm",
     ]
 
     /// Extensions worth reading. An id lives in code or serialized assets.
@@ -756,7 +760,10 @@ enum PhotonPatch {
         // than leaving it alone.
         var knownOld = Set([oldRealtime])
         if let oldVoice { knownOld.insert(oldVoice) }
-        let foreign = Set(live.map(\.id)).subtracting(knownOld)
+        // An id from the list is not a second app: a game half patched already carries
+        // both its own pair and OnlineFix's, in different files, and that is one
+        // decision, not two. Only an id from nowhere makes the choice unclear.
+        let foreign = Set(live.map(\.id)).subtracting(knownOld).filter { !isKnown($0) }
         if !foreign.isEmpty {
             plan.skipped = "This game carries \(foreign.count + knownOld.count) different "
                 + "Photon app ids, so which one it connects to is unclear. Nothing was changed."

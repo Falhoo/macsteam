@@ -539,3 +539,65 @@ type and the app id).
   and Unity's crash reporter is a separate process that opens a window of its own.
   Match processes by the executable and liveness, not by one window's pid.
 
+
+## Their master server, and what their plugin really patches (29 November 2026)
+
+The refusal was never the auth type or a region name. OnlineFix's Photon apps are
+**not on Photon's network at all**: their `Custom.dll` patches
+`LoadBalancingClient.get_NameServerAddress` to return `photonmaster.online-fix.me:5058`,
+so the client's "name server" *is* their master. Without it the game authenticates
+against Photon's public name server and is refused, because the shared app id means
+nothing there. Decoded from their obfuscated `Custom.dll` (strings XOR'd with the
+byte index and `0xAA`), its three patches are:
+
+| site | what it does |
+| --- | --- |
+| `LoadBalancingPeer.OpAuthenticate` | `AuthenticationValues.AuthType = 0` (`Custom`) |
+| `LoadBalancingClient.get_NameServerAddress` | returns `photonmaster.online-fix.me:5058` |
+| `PhotonNetwork.ObjectsInOneUpdate` | `10` |
+
+**The region is the app id.** Asked for its region list, their master answers
+`99515094-45b7-4c98-ab70-a448c548c83d, dfc40a01-c3a4-4395-9707-b71118816d2b` — its own
+two apps, not places. A client presenting another app id (the game's own, e.g.
+R.E.P.O.'s `80449c66-…`) is refused with `InvalidRegion`; `asia`, `eu` and the string
+`ua.onlinefix` are refused the same way, so `FixedRegion` is left **empty** and the
+master fills in the region.
+
+**Auth also has to be theirs.** Their patch forces `Custom`, and Photon sends `None`
+when a client has no auth values at all — answered with `Authentication type 'None'
+not supported`. Invented tickets are answered `Online-Fix.Me server rejected
+authentication`. What passes is the game's own platform ticket: the payload calls
+`PlatformManager.SetPhotonAuthTicket()`, the same call the game's Play button makes,
+which hands over the Steam user id and a real ticket.
+
+**Applied as settings, not as byte patches** (`PhotonMaster`): PUN2 hands
+`PhotonServerSettings.AppSettings` to the client, so `UseNameServer`, `Server`, `Port`
+and `Protocol = Udp` reproduce their patch for any PUN2 game instead of one assembly
+shape. The address lives in `macsteam-photon-master.txt` beside the game, which the
+payload reads.
+
+**Three traps, all found by crashing into them:**
+
+- Touching `PhotonServerSettings` a second after startup hangs the worker thread:
+  Unity is still loading assemblies. Wait for the engine's own clock first.
+- Reading the settings through the property blocks for ever off the main thread
+  (`Resources.Load`); read the private backing field.
+- Mono's string API asserts — `object.c: condition 'klass' not met` — when it is
+  called before corlib is in, and the assertion kills the game. The shim now probes
+  it and retries the whole assembly/class lookup instead of trusting the first answer.
+- `DataDirector.PhotonSetAppId` rewrites `Server`/`Port` from an empty debug field
+  every time a player goes online, so a value written once is wiped at the first
+  click. The payload re-applies it every 300 ms (`Keep`/`Reapply`).
+
+**Measured on R.E.P.O. (3241660), from a clean install with no hand-written files:**
+`ConnectedToNameServer → Authenticating → ConnectedToMasterServer`, then
+`OpJoinLobby()` succeeds. A player click gets further still: Steam lobby created,
+ticket taken, Photon authenticates, `OpCreateRoom()`, redirected to their gameserver
+and connected to it.
+
+**Still open:** the room join on their gameserver does not complete. The game
+disconnects itself (`DisconnectByClientLogic`) the instant it is connected to the
+gameserver and falls back to the menu; the autopilot's own room attempt times out at
+the same point, so the two agree and the autopilot is a faithful proxy for it. The
+lobby's `Region` data is set from `PhotonNetwork.CloudRegion`, which is empty until
+the client is authenticated, so an empty region in the lobby is normal, not the cause.

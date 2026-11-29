@@ -59,7 +59,8 @@ struct PhotonRouteTests {
         let route = PhotonRoute.decide(
             isPhoton: true, packagePresent: true,
             packageHasCustom: true, packageHasChain: true,
-            candidates: [candidate(PhotonIDs.realtime), candidate(PhotonIDs.voice)],
+            candidates: [candidate(PhotonIDs.gamesOwnRealtime),
+                         candidate(PhotonIDs.gamesOwnVoice)],
             usesSteamNetworking: true)
         #expect(route.kind == .steamAuth)
         #expect(route.requestsSteamTicket == false)
@@ -156,7 +157,7 @@ struct PhotonRouteTests {
             packageHasCustom: true, packageHasChain: true,
             candidates: [
                 PhotonPatch.Candidate(file: URL(fileURLWithPath: "/g/x.dll"),
-                                      id: "99515094-45b7-4c98-ab70-a448c548c83d",
+                                      id: PhotonIDs.gamesOwnRealtime,
                                       kind: .guid, offset: 0, settings: true),
             ],
             ownsApp: false)
@@ -172,7 +173,7 @@ struct PhotonRouteTests {
             isPhoton: true, packagePresent: true, packageHasCustom: true,
             candidates: [
                 PhotonPatch.Candidate(file: URL(fileURLWithPath: "/g/x.dll"),
-                                      id: "99515094-45b7-4c98-ab70-a448c548c83d",
+                                      id: PhotonIDs.gamesOwnRealtime,
                                       kind: .guid, offset: 0, settings: true),
             ],
             ownsApp: true)
@@ -187,7 +188,7 @@ struct PhotonRouteTests {
             isPhoton: true, packagePresent: true, packageHasCustom: true,
             candidates: [
                 PhotonPatch.Candidate(file: URL(fileURLWithPath: "/g/x.dll"),
-                                      id: "99515094-45b7-4c98-ab70-a448c548c83d",
+                                      id: PhotonIDs.gamesOwnRealtime,
                                       kind: .guid, offset: 0, settings: true),
             ])
         #expect(decision.kind == .steamAuth)

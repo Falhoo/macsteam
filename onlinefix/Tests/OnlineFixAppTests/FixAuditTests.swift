@@ -495,7 +495,7 @@ struct FixAuditTests {
 
         let scan = GameScan.read(folder: game, appID: 1, name: "Game")
         #expect(scan.usesSteamNetworking)
-        let own = [PhotonIDs.realtime, PhotonIDs.voice].map {
+        let own = [PhotonIDs.gamesOwnRealtime, PhotonIDs.gamesOwnVoice].map {
             PhotonPatch.Candidate(file: game.appendingPathComponent("resources.assets"),
                                   id: $0, kind: .guid, settings: true)
         }
