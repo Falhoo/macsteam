@@ -113,4 +113,37 @@ import Testing
         #expect(PhotonAuth.observedMode(in: root) == .custom)
         #expect(outcome.notes.joined(separator: " ").contains("customauthenticationfailed"))
     }
+
+    /// Their master names the auth types it will not take, and it only takes one:
+    /// once a game is on their server the ladder has to come back to custom instead of
+    /// trading the two types for ever.
+    @Test func theirMasterEndsTheSearchForAnAuthType() throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try #require(PhotonMaster.apply(in: root))
+        try PhotonAuth.setEnabled(true, in: root, mode: .steam)
+        var recipe = FixRecipe(appID: 3241660, name: "Repo", installedAt: Date(),
+                               packageName: "p.rar", findings: [], entries: [],
+                               removed: [], keepRealAppID: false, photonSwap: false,
+                               picoPark2: false, wineDLLs: [])
+        recipe.photonAuth = "steam"
+        recipe.photonIDs = PhotonIDs.shared
+
+        var result = LaunchTest.Result(appID: 3241660, name: "Repo", at: Date(),
+                                       outcome: .launched, windowSeconds: 9, runtimeSeconds: 20,
+                                       exitStatus: 0, issue: .none, issueDetail: "",
+                                       evidence: [], logPaths: [], repairs: [],
+                                       online: LaunchTest.OnlineEvidence())
+        result.online.autopilotCause = "Authentication type 'Steam' not supported"
+        var outcome = FixService.Outcome()
+        outcome.launchTest = result
+
+        #expect(FixService.learnPhotonAuth(appID: 3241660, folder: root, recipe: &recipe,
+                                          outcome: &outcome))
+        #expect(recipe.photonAuth == "custom")
+        #expect(PhotonAuth.observedMode(in: root) == .custom)
+        // Asked again, there is nothing left to change.
+        #expect(!FixService.learnPhotonAuth(appID: 3241660, folder: root, recipe: &recipe,
+                                            outcome: &outcome))
+    }
 }

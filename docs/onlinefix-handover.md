@@ -601,3 +601,53 @@ gameserver and falls back to the menu; the autopilot's own room attempt times ou
 the same point, so the two agree and the autopilot is a faithful proxy for it. The
 lobby's `Region` data is set from `PhotonNetwork.CloudRegion`, which is empty until
 the client is authenticated, so an empty region in the lobby is normal, not the cause.
+
+## The region was the answer, and it is an app id (29 November 2026)
+
+`Missing value 210 (AuthenticateRequest.Region)` and `InvalidRegion` were the same
+question twice: **which region is this client in?** Their master answers its region
+list with `99515094-45b7-4c98-ab70-a448c548c83d, dfc40a01-c3a4-4395-9707-b71118816d2b`
+— its own two apps, not places — and a client that names one of them is a client
+authenticating as that app. So the region, the app id and the master are one decision,
+and the fix makes it three settings:
+
+| setting | value |
+| --- | --- |
+| `Server` / `Port` | `photonmaster.online-fix.me:5058` |
+| `FixedRegion` | the app id it authenticates, `99515094-…` |
+| `AppIdRealtime` / `AppIdVoice` | the same pair |
+
+`FixedRegion` is left empty by every game, and with no region the client pings the
+region list, picks one, and asks for it by a *different* name than the one the master
+listed — hence the `InvalidRegion` refusals that looked like a wrong region name. Naming
+the app id outright removes the ping, the guess and the refusal. Measured on R.E.P.O.:
+`ConnectingToNameServer → Authenticating → ConnectedToMasterServer`, then
+`OpJoinLobby()`, then `OpCreateRoom()` → redirected to their gameserver → `Joined`
+with `inRoom=True`.
+
+**The auth type is part of that decision too.** Their master takes one type and names
+the others when it is given them — `Authentication type 'Steam' not supported`,
+`'None' not supported`, `Online-Fix.Me server rejected authentication` for invented
+credentials. So `learnPhotonAuth` no longer trades the two types once a game is on
+their server: if the master file is in play, a refusal puts the patch back to `custom`
+and stops, instead of ping-ponging to Steam and back on the next launch.
+
+**Four traps under Wine, all found by measuring rather than guessing:**
+
+- `File.Exists` answers **true for names that are not there**. It said every marker file
+  existed while the folder listing had three; the payload now lists the folder and
+  compares names (`Has`), and reads a file's text to know whether it exists (`Read`).
+  A marker left in the game folder by an experiment had been silently switching whole
+  runs to another configuration.
+- `mono_string_new` is not a valid readiness test: it **asserts** — `object.c:
+  condition 'klass' not met` — while corlib is still loading, and the assertion kills
+  the game. `mono_get_corlib` + `class_from_name("System","String")` + `class_init` +
+  `class_vtable` is: the game survived six launches in a row once the gate was that.
+- `DataDirector.PhotonSetAppId` sets `ServerPortOverrides` to `AlternativeUdpPorts`
+  whenever the protocol is UDP, which rewrites the game server's port from the one the
+  master handed out (5101) to 27002 — where nothing answers, so the client drops the
+  connection a second after connecting. The payload empties it as fast as the game
+  fills it.
+- The app bundle's copy of the payload is what a test launch installs, not the working
+  tree. A stale `Resources/autopilot/MacsteamAutopilot.dll` made a new build look
+  broken in exactly the ways the old one was.

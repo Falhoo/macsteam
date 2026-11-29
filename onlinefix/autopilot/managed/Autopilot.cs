@@ -38,19 +38,22 @@ namespace Macsteam {
                 _log = Path.Combine(_folder, "macsteam-autopilot.log");
                 string flag = Path.Combine(_folder, "macsteam-autopilot.on");
                 string master = Path.Combine(_folder, "macsteam-photon-master.txt");
-                bool asked = File.Exists(flag);
-                bool reroute = File.Exists(master);
+                // `File.Exists` answers yes for names that are not there (see Has), so
+                // the handshake files are found by reading the folder instead.
+                bool asked = Has("on");
+                bool reroute = Read(master) != null;
                 // Nothing to do at all on a game that is on Photon's own network and was
                 // not asked to prove anything, so a normal launch costs one file check.
                 if (!asked && !reroute) return;
-                Say("start base=" + _folder);
+                Say("start base=" + _folder
+                    + " flags=" + Flags());
 
                 Type photon = WaitForPhoton(120);
                 if (photon == null) { Say("fail no-photon"); return; }
                 Say("photon " + photon.Assembly.GetName().Name);
                 // A one-off reading of what the game's own Steam side answers, for
                 // working out why a menu will not open a lobby.
-                if (File.Exists(Path.Combine(_folder, "macsteam-autopilot.probe"))) {
+                if (Has("probe")) {
                     WaitForEngine();
                     Say("probe steam-valid " + ProbeValid());
                     Say("probe lobby " + ProbeLobby());
@@ -205,10 +208,28 @@ namespace Macsteam {
                 if (create == null) return "fail no-create-room";
                 create.Invoke(null, new object[] { "macSteam", Activator.CreateInstance(options),
                                                    null, null });
-                if (!WaitFor(photon, "InRoom", 15)) {
-                    return "fail room-timeout " + Text(photon, "DisconnectedCause", "NetworkingClient", null);
+                // Only changes are written: the state is polled and each different
+                // reading becomes a line, which keeps the log readable while still
+                // showing what the server did with the room. Being *ever* in a room is
+                // the answer; a game that leaves straight afterwards has still joined a
+                // room the server made, and that is worth saying separately.
+                bool joined = false;
+                string seen = "";
+                for (int i = 0; i < 150; i++) {
+                    Thread.Sleep(100);
+                    object client = Get(photon, "NetworkingClient", null);
+                    Type clientType = client == null ? null : client.GetType();
+                    object peer = clientType == null ? null : Get(clientType, "LoadBalancingPeer", client);
+                    object inRoom = Get(photon, "InRoom", null);
+                    string now = "peer=" + (peer == null ? "?" : (Get(peer.GetType(), "PeerState", peer) ?? "?"))
+                        + " state=" + (clientType == null ? "?" : (Get(clientType, "State", client) ?? "?"))
+                        + " inRoom=" + (inRoom ?? "?");
+                    if (now != seen) { Say("room " + i + "00ms " + now); seen = now; }
+                    if (inRoom is bool && (bool)inRoom) { joined = true; continue; }
+                    if (joined) return "ok room=made then-left";
                 }
-                return "ok room=" + (Get(photon, "CurrentRoom", null) == null ? "?" : "made");
+                if (joined) return "ok room=made";
+                return "fail room-timeout " + Text(photon, "DisconnectedCause", "NetworkingClient", null);
             } catch (Exception e) { return "fail " + e.GetType().Name + " " + e.Message; }
         }
 
@@ -308,7 +329,13 @@ namespace Macsteam {
                 // from the protocol is what decides whether it is asked there at all.
                 SetEnum(app, "Protocol", "Udp");
                 // The region their master serves. A client that asks for none is refused
-                // with `InvalidRegion`, so it is asked for by name.
+                // with `InvalidRegion`, so it is asked for by name — and their master
+                // names its regions after the app its client authenticates, so when the
+                // file does not name one, the app id is the region.
+                if (region.Length == 0) {
+                    string current = Get(app.GetType(), "AppIdRealtime", app) as string;
+                    region = appId.Length > 0 ? appId : (current ?? "");
+                }
                 SetOn(app, "FixedRegion", region);
                 // Their master names its regions after the game's own app id, so the app
                 // id it authenticates is that same id, not OnlineFix's shared one.
@@ -322,6 +349,16 @@ namespace Macsteam {
                 // which the client copies on every connect, rather than on the client
                 // the game throws away and makes again.
                 SetEnum(app, "NetworkLogging", "ALL");
+                // Their gameservers take the ticket once, in the connect, and never a
+                // second authenticate: 'Auth' authenticates again on the game server and
+                // is dropped the moment it is connected.
+                if (Has("authonce")) {
+                    SetEnum(app, "AuthMode", "AuthOnce");
+                    object early = Get(photon, "NetworkingClient", null);
+                    if (early != null) SetEnum(early, "AuthMode", "AuthOnce");
+                    Say("authonce app=" + (Get(app.GetType(), "AuthMode", app) ?? "?")
+                        + " client=" + (early == null ? "?" : (Get(early.GetType(), "AuthMode", early) ?? "?")));
+                }
                 // The lobby the game makes carries a region name, and it is what a
                 // gameserver is chosen by. Its own field is the one that fills it.
                 if (lobbyRegion.Length > 0) { _lobbyRegion = lobbyRegion; SetLobbyRegion(lobbyRegion); }
@@ -362,11 +399,68 @@ namespace Macsteam {
         }
 
         /// The auth values the game has set up, if any: what its own connect would send.
+        /// True when a marker file is really beside the game.
+        ///
+        /// `File.Exists` answers yes for names that are not there at all under this
+        /// Wine build (it said every marker existed while the folder listing showed
+        /// three files), so the folder is listed and the names are compared.
+        static bool Has(string name) {
+            try {
+                string[] found = Directory.GetFiles(_folder, "macsteam-autopilot.*");
+                foreach (string one in found) {
+                    if (String.Equals(Path.GetFileName(one),
+                                      "macsteam-autopilot." + name,
+                                      StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            } catch { }
+            return false;
+        }
+
+        /// A file's text, or null when it is not there. Reading it is the honest test
+        /// on this Wine build, where a name that does not exist still answers
+        /// `File.Exists` with true.
+        static string Read(string path) {
+            try { return File.ReadAllText(path); } catch { return null; }
+        }
+
+        /// Which hand-written markers this run can see, so a marker left behind by an
+        /// earlier experiment cannot silently change what a run does.
+        static string Flags() {
+            string[] names = { "authonce", "nowatch", "probe", "on" };
+            string said = "";
+            foreach (string name in names) {
+                if (Has(name)) said += (said.Length > 0 ? "," : "") + name;
+            }
+            return said.Length == 0 ? "-" : said;
+        }
+
         static string AuthDump(Type photon) {
             try {
                 object values = Get(photon, "AuthValues", null);
-                return values == null ? "none" : Dump(values);
-            } catch { return "?"; }
+                if (values == null) return "none";
+                Type type = values.GetType();
+                object parameter = Get(type, "AuthParameter", values);
+                object token = Get(type, "Token", values);
+                return "type=" + (Get(type, "AuthType", values) ?? "?")
+                    + " user=" + (Get(type, "UserId", values) ?? "-")
+                    + " param=" + Size(parameter)
+                    + " token=" + Size(token);
+            } catch (Exception e) { return "?" + e.GetType().Name; }
+        }
+
+        /// What an auth value looks like without dumping it: bytes and lists say how
+        /// long they are, everything else says what it is.
+        static string Size(object value) {
+            if (value == null) return "-";
+            byte[] bytes = value as byte[];
+            if (bytes != null) return bytes.Length.ToString();
+            string text = value as string;
+            if (text != null) return "s" + text.Length;
+            System.Collections.IDictionary map = value as System.Collections.IDictionary;
+            if (map != null) return "m" + map.Count;
+            System.Collections.ICollection list = value as System.Collections.ICollection;
+            if (list != null) return "c" + list.Count;
+            return "o";
         }
 
         /// The lines the game's own log wrote during this attempt. Unity keeps one log
@@ -426,6 +520,26 @@ namespace Macsteam {
             return string.Join(" ", parts.ToArray());
         }
 
+        /// Photon's `ServerPortOverrides` is emptied as fast as the game fills it.
+        ///
+        /// `DataDirector.PhotonSetAppId` sets it to `AlternativeUdpPorts` whenever the
+        /// settings' protocol is UDP, which rewrites the game server's own port to
+        /// 27000-27002. OnlineFix's game servers answer on the port their master hands
+        /// out (5101); on the alternative one nothing answers, the client retries twice
+        /// and drops the connection a second later.
+        static void ClearPortOverrides(Type photon) {
+            try {
+                Type definition = FindType("Photon.Realtime.PhotonPortDefinition");
+                if (definition == null) return;
+                object current = Get(photon, "ServerPortOverrides", null);
+                if (current == null) return;
+                object game = Get(definition, "GameServerPort", current);
+                if (game is ushort && (ushort)game == 0) return;
+                Set(photon, "ServerPortOverrides", Activator.CreateInstance(definition));
+                Say("port overrides cleared (game server was " + game + ")");
+            } catch (Exception e) { Say("ports " + e.GetType().Name); }
+        }
+
         /// `DataDirector.networkRegion`: the region the game writes into the lobby it
         /// makes and into the settings just before it connects.
         static void SetLobbyRegion(string region) {
@@ -451,6 +565,10 @@ namespace Macsteam {
         /// taken: 300 ms is far less than a connection takes.
         static bool _keep;
         static void Keep(Type photon, string host, int port, string region, string appId) {
+            if (Has("nowatch")) {
+                Say("watch off");
+                return;
+            }
             _keep = true;
             var thread = new Thread(delegate() {
                 for (int i = 0; i < 1200 && _keep; i++) {
@@ -492,6 +610,7 @@ namespace Macsteam {
             if (appId.Length > 0 && !appId.Equals(beforeApp)) SetOn(app, "AppIdRealtime", appId);
             // The game clears it, so it is put back as often as it is taken.
             if (_lobbyRegion.Length > 0) SetLobbyRegion(_lobbyRegion);
+            ClearPortOverrides(photon);
         }
 
         /// How long the engine has to have been running before Photon is touched, in
@@ -503,7 +622,7 @@ namespace Macsteam {
         /// Waits on the game's own clock rather than on a guess: a fixed sleep either
         /// wastes time on a warm start or connects too early on a cold one.
         static void WaitForEngine() {
-            bool warm = File.Exists(Path.Combine(_folder, "macsteam-autopilot.warm"));
+            bool warm = Has("warm");
             try { File.WriteAllText(Path.Combine(_folder, "macsteam-autopilot.warm"), "1"); } catch {}
             TimeSpan wanted = warm ? SettleWarm : Settle;
             DateTime deadline = DateTime.UtcNow.AddSeconds(90);

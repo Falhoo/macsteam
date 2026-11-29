@@ -45,6 +45,9 @@ typedef void* (*mono_object_to_string_fn)(void* obj, void** exc);
 typedef char* (*mono_string_to_utf8_fn)(void* str);
 typedef void (*mono_free_fn)(void* mem);
 typedef void* (*mono_string_new_fn)(void* domain, const char* text);
+typedef void (*mono_class_init_fn)(void* klass);
+typedef void* (*mono_class_vtable_fn)(void* domain, void* klass);
+typedef void* (*mono_get_corlib_fn)(void);
 
 typedef struct {
     mono_get_root_domain_fn root_domain;
@@ -58,12 +61,19 @@ typedef struct {
     mono_object_to_string_fn object_to_string;
     mono_string_to_utf8_fn string_to_utf8;
     mono_string_new_fn string_new;
+    mono_class_init_fn class_init;
+    mono_class_vtable_fn class_vtable;
+    mono_get_corlib_fn get_corlib;
 } api;
 
 static char g_folder[MAX_PATH];
 
+/* The log is kept in release builds too: a launch where the shim loaded but the
+   payload never started is otherwise indistinguishable from one where the shim was
+   never asked, and that difference cost a day of guessing. One write per stage, and
+   only when the game folder is already known (set on the first line). */
 static void note(const char* line) {
-    if (!MACSTEAM_AUTOPILOT_DEBUG) return;
+    if (!MACSTEAM_AUTOPILOT_DEBUG && !g_folder[0]) return;
     char path[MAX_PATH + 32];
     snprintf(path, sizeof(path), "%s\\macsteam-shim.log", g_folder);
     FILE* file = fopen(path, "a");
@@ -101,6 +111,9 @@ static int resolve(api* out) {
         mono, "mono_object_to_string");
     out->string_to_utf8 = (mono_string_to_utf8_fn)GetProcAddress(mono, "mono_string_to_utf8");
     out->string_new = (mono_string_new_fn)GetProcAddress(mono, "mono_string_new");
+    out->class_init = (mono_class_init_fn)GetProcAddress(mono, "mono_class_init");
+    out->class_vtable = (mono_class_vtable_fn)GetProcAddress(mono, "mono_class_vtable");
+    out->get_corlib = (mono_get_corlib_fn)GetProcAddress(mono, "mono_get_corlib");
     return out->root_domain && out->thread_attach && out->image_from_data
         && out->assembly_load_from_full && out->class_from_name && out->method_from_name
         && out->runtime_invoke;
@@ -137,17 +150,24 @@ static DWORD WINAPI boot(LPVOID unused) {
     if (!thread) { note("attach failed"); return 0; }
     note("attached");
 
-    /* Mono answers the string API only once corlib is in, and asserts (rather than
-       throwing) when it is not: object.c "condition `klass' not met" crashed the game
-       when this ran at the first possible moment. So a throwaway string is used as the
-       readiness test and nothing else is touched until it comes back. */
-    void* probe = NULL;
-    for (int i = 0; i < 2400; i++) {
-        if (mono.string_new) probe = mono.string_new(domain, "probe");
-        if (probe) break;
-        Sleep(50);
+    /* Mono asserts - object.c "condition `klass' not met" - rather than throwing while
+       corlib is still coming in, and a first `mono_string_new` crashed the game for
+       exactly that reason. So corlib's own String class is the readiness test: find it,
+       initialise it, and wait for its vtable. Only then is the string API safe. */
+    if (mono.get_corlib && mono.class_init && mono.class_vtable) {
+        void* corlib = mono.get_corlib();
+        void* ready = NULL;
+        for (int i = 0; i < 2400 && !ready; i++) {
+            void* string_klass = mono.class_from_name(corlib, "System", "String");
+            if (string_klass) {
+                mono.class_init(string_klass);
+                ready = mono.class_vtable(domain, string_klass);
+            }
+            if (!ready) Sleep(50);
+        }
+        if (!ready) { note("corlib never ready"); return 0; }
+        note("corlib ready");
     }
-    if (!probe) { note("no string API"); return 0; }
 
     int status = 0;
     void* image = NULL;
@@ -177,6 +197,19 @@ static DWORD WINAPI boot(LPVOID unused) {
     /* The folder is handed over rather than discovered on the managed side: an
        assembly loaded from memory has no location, so AppDomain.BaseDirectory is
        null there and the path has to come from here, where the DLL's own path is. */
+    /* The class being found is not the same as it being ready: invoking a method of a
+       class with no vtable yet trips the same object.c klass assertion that killed the
+       game earlier. The class is initialised outright and its vtable waited for. */
+    if (mono.class_vtable) {
+        void* vtable = NULL;
+        for (int i = 0; i < 2400 && !vtable; i++) {
+            if (mono.class_init) mono.class_init(klass);
+            vtable = mono.class_vtable(domain, klass);
+            if (!vtable) Sleep(50);
+        }
+        if (!vtable) note("no vtable");
+    }
+
     void* folder = mono.string_new(domain, g_folder);
     if (!folder) { note("no folder string"); return 0; }
 

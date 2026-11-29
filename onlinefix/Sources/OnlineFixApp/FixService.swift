@@ -432,6 +432,20 @@ enum FixService {
         guard let failure = refusal, failure != .none else { return false }
         let current = recipe.photonAuth.flatMap(PhotonAuth.Mode.init(rawValue:))
             ?? PhotonAuth.observedMode(in: folder)
+        // OnlineFix's master takes one auth type and names it when given another:
+        // "Authentication type 'Steam' not supported". So on their network the type is
+        // not something to search for, and a search that has wandered off has to come
+        // back rather than try the two of them for ever.
+        if PhotonMaster.address(in: folder) != nil,
+           PhotonMaster.applies(ids: recipe.photonIDs ?? []) {
+            guard current != .custom else { return false }
+            guard let written = try? PhotonAuth.setEnabled(true, in: folder, mode: .custom),
+                  !written.isEmpty else { return false }
+            recipe.photonAuth = PhotonAuth.Mode.custom.rawValue
+            outcome.notes.append("OnlineFix's server only takes custom auth, so the auth type is "
+                + "custom again instead of \(current?.title ?? "what the game shipped").")
+            return true
+        }
         guard let next = PhotonAuth.nextMode(after: failure, current: current,
                                              in: folder) else { return false }
         guard let written = try? PhotonAuth.setEnabled(true, in: folder, mode: next),
