@@ -208,7 +208,7 @@ enum OnlineFixRemoval {
         "doorstop_config.ini",
         // The install test's autopilot: the shim, its ask flag, and what it wrote.
         "macsteamautopilot.dll", "macsteam-autopilot.on", "macsteam-autopilot.log",
-        "macsteam-autopilot.warm",
+        "macsteam-autopilot.warm", "macsteam-photon-master.txt",
     ]
 
     /// Folders the fix's loader keeps its own files in.

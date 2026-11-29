@@ -11,6 +11,9 @@
  *
  * It waits for the runtime and the game to be ready on a worker thread: DllMain runs
  * under the loader lock, where nothing may block for long.
+ *
+ * The payload decides whether there is anything to do, from the files beside the game:
+ * the shim always starts it, and it returns at once when neither is there.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -76,12 +79,6 @@ static void find_folder(HMODULE self) {
     g_folder[got > 0 ? got - 1 : 0] = '\0';
 }
 
-static int opt_in(const char* folder) {
-    char path[MAX_PATH + 32];
-    snprintf(path, sizeof(path), "%s\\macsteam-autopilot.on", folder);
-    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-}
-
 static int resolve(api* out) {
     HMODULE mono = GetModuleHandleA("mono-2.0-bdwgc.dll");
     if (!mono) mono = GetModuleHandleA("mono-2.0-sgen.dll");
@@ -122,8 +119,6 @@ static void* wait_for_domain(mono_get_root_domain_fn root_domain) {
 
 static DWORD WINAPI boot(LPVOID unused) {
     (void)unused;
-    if (!opt_in(g_folder)) { note("not asked for"); return 0; }
-
     api mono;
     if (!resolve(&mono)) { note("runtime API incomplete"); return 0; }
 

@@ -31,19 +31,35 @@ namespace Macsteam {
             try {
                 _folder = folder;
                 _log = Path.Combine(_folder, "macsteam-autopilot.log");
-                Say("start base=" + _folder + " cwd=" + Directory.GetCurrentDirectory());
                 string flag = Path.Combine(_folder, "macsteam-autopilot.on");
-                if (!File.Exists(flag)) { Say("not asked for"); return; }
+                string master = Path.Combine(_folder, "macsteam-photon-master.txt");
+                bool asked = File.Exists(flag);
+                bool reroute = File.Exists(master);
+                // Nothing to do at all on a game that is on Photon's own network and was
+                // not asked to prove anything, so a normal launch costs one file check.
+                if (!asked && !reroute) return;
+                Say("start base=" + _folder);
 
                 Type photon = WaitForPhoton(120);
                 if (photon == null) { Say("fail no-photon"); return; }
                 Say("photon " + photon.Assembly.GetName().Name);
+
+                if (!asked) {
+                    // Not a test: the game needs its settings pointed at their master
+                    // before the player connects, and nothing else.
+                    if (reroute) { WaitForEngine(); ApplyMaster(photon, master); }
+                    return;
+                }
 
                 // The game has to be past its splash screens before Photon will hold a
                 // connection, and there is no signal for "the menu is up". Its own clock
                 // is the closest thing: the engine has started and been up for a while,
                 // which a connect during loading would not be.
                 WaitForEngine();
+                // Touching the settings a second into startup hangs: Unity is still
+                // loading assemblies and the class being read is not settled yet. The
+                // engine's own clock is the signal that it is safe.
+                if (reroute) ApplyMaster(photon, master);
                 if (IsOn(photon)) { Say("ok already-connected"); return; }
 
                 Say("settings " + Text(photon, "AppSettings", "PhotonServerSettings", null));
@@ -74,6 +90,64 @@ namespace Macsteam {
             }
         }
 
+        /// Points the client at OnlineFix's master server.
+        ///
+        /// Their plugin patches `get_NameServerAddress` to return this host and port;
+        /// setting the same two fields on the settings the client is handed comes to the
+        /// same thing, and does not depend on the shape of the assembly.
+        static void ApplyMaster(Type photon, string file) {
+            try {
+                Say("master entered");
+                string text = File.ReadAllText(file).Trim();
+                Say("master text=" + text);
+                int colon = text.IndexOf(':');
+                if (colon <= 0) return;
+                string host = text.Substring(0, colon);
+                string rest = text.Substring(colon + 1);
+                string region = "";
+                int newline = rest.IndexOf('\n');
+                if (newline >= 0) {
+                    region = rest.Substring(newline + 1).Trim();
+                    rest = rest.Substring(0, newline).Trim();
+                }
+                int port;
+                if (!int.TryParse(rest, out port)) return;
+
+                // The settings field is read directly, not through the property: that
+                // getter falls back to `Resources.Load`, a Unity call, and on a worker
+                // thread it blocks for ever. The game fills the field itself when it
+                // starts, so it is waited for rather than loaded here.
+                Say("master asking for settings");
+                object settings = ServerSettings(photon);
+                Say("master settings " + (settings == null ? "null" : "found"));
+                for (int i = 0; i < 80 && settings == null; i++) {
+                    Thread.Sleep(250);
+                    settings = ServerSettings(photon);
+                }
+                if (settings == null) { Say("fail no-server-settings"); return; }
+                object app = Get(settings.GetType(), "AppSettings", settings);
+                Say("master app " + (app == null ? "null" : "found"));
+                if (app == null) return;
+
+                // Their master wants the region named in the Authenticate request
+                // ("Missing value 210"), so the client is kept on the name-server flow
+                // with a fixed region: that is the path that sends one.
+                SetOn(app, "UseNameServer", true);
+                SetOn(app, "Server", host);
+                SetOn(app, "Port", port);
+                // Their server listens on UDP 5058 only, and the port a client derives
+                // from the protocol is what decides whether it is asked there at all.
+                SetEnum(app, "Protocol", "Udp");
+                // The region their master serves. A client that asks for none is refused
+                // with `InvalidRegion`, so it is asked for by name.
+                SetOn(app, "FixedRegion", region);
+                Say("master region " + region);
+                Say("master " + host + ":" + port + (region.Length > 0 ? " region=" + region : ""));
+            } catch (Exception e) {
+                Say("fail master " + e.GetType().Name);
+            }
+        }
+
         /// How long the engine has to have been running before Photon is touched, in
         /// seconds since the application started. R.E.P.O. and its kind spend a minute
         /// on shaders with a cold cache, and a connect during that is refused.
@@ -92,6 +166,16 @@ namespace Macsteam {
                 if (up < 0 || TimeSpan.FromSeconds(up) >= wanted) return;
                 Thread.Sleep(500);
             }
+        }
+
+        /// The settings object, read through its private backing field so no Unity load
+        /// is triggered, or nil while the game has not made one yet.
+        static object ServerSettings(Type photon) {
+            try {
+                FieldInfo field = photon.GetField("photonServerSettings",
+                    BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
+                return field == null ? null : field.GetValue(null);
+            } catch { return null; }
         }
 
         /// `Time.realtimeSinceStartup`, or -1 when this build does not expose it.
@@ -200,6 +284,8 @@ namespace Macsteam {
                 if (state != seen) {
                     seen = state;
                     Say("state " + state);
+                    // What their master says it serves, while it is still connected.
+                    Say("regions " + RegionList(photon));
                     if (state.Contains("ConnectedToMaster") || state.Contains("Joined")
                         || state.Contains("ConnectedToGameserver") || state == "Connected") {
                         return "ok " + state;
@@ -208,14 +294,36 @@ namespace Macsteam {
                 if (state.Contains("Disconnected") || state.Contains("Error")) {
                     string cause = Text(photon, "DisconnectedCause", "NetworkingClient", null);
                     string detail = Text(photon, "DisconnectedCauseMessage", "NetworkingClient", null);
+                    string message = Text(photon, "DisconnectMessage", "NetworkingClient", null);
                     string server = Text(photon, "CloudRegion", "NetworkingClient", null);
                     return "fail " + cause
                         + (detail.Length > 0 ? " " + detail : "")
-                        + (server.Length > 0 ? " region=" + server : "");
+                        + (server.Length > 0 ? " region=" + server : "")
+                        + (message.Length > 0 ? " said=" + message : "");
                 }
                 Thread.Sleep(400);
             }
             return "fail timeout at " + seen;
+        }
+
+        /// The regions the client has been offered, by name.
+        static string RegionList(Type photon) {
+            try {
+                object client = Get(photon, "NetworkingClient", null);
+                if (client == null) return "-";
+                object handler = Get(client.GetType(), "RegionHandler", client);
+                if (handler == null) return "-";
+                object list = Get(handler.GetType(), "EnabledRegions", handler);
+                var regions = list as System.Collections.IEnumerable;
+                if (regions == null) return "-";
+                var names = new List<string> { };
+                foreach (object region in regions) {
+                    if (region == null) continue;
+                    object code = Get(region.GetType(), "Code", region);
+                    names.Add(code == null ? "?" : code.ToString());
+                }
+                return names.Count == 0 ? "-" : string.Join(",", names.ToArray());
+            } catch { return "-"; }
         }
 
         // MARK: - reflection
@@ -245,6 +353,32 @@ namespace Macsteam {
                 // An enum prints its name; an object prints its type.
                 return text;
             } catch { return ""; }
+        }
+
+        /// Sets an instance member to a named value of its own enum type.
+        static void SetEnum(object target, string name, string value) {
+            try {
+                FieldInfo field = target.GetType().GetField(name,
+                    BindingFlags.Public | BindingFlags.Instance);
+                object current = field == null ? null : field.GetValue(target);
+                if (current == null) return;
+                field.SetValue(target, Enum.Parse(current.GetType(), value, true));
+            } catch {}
+        }
+
+        /// Sets an instance member.
+        static void SetOn(object target, string name, object value) {
+            try {
+                Type type = target.GetType();
+                PropertyInfo property = type.GetProperty(name,
+                    BindingFlags.Public | BindingFlags.Instance);
+                if (property != null && property.CanWrite) {
+                    property.SetValue(target, value, null);
+                    return;
+                }
+                FieldInfo field = type.GetField(name, BindingFlags.Public | BindingFlags.Instance);
+                if (field != null) field.SetValue(target, value);
+            } catch {}
         }
 
         static void Set(Type type, string name, object value) {

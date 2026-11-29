@@ -111,4 +111,45 @@ import Testing
         // Naming it twice would load the shim twice.
         #expect(!Autopilot.name(in: folder, launchFolder: folder))
     }
+
+    // MARK: - Their master server
+
+    @Test func aGameOnTheirSharedAppIsPointedAtTheirMaster() throws {
+        let folder = try folder([])
+        #expect(PhotonMaster.apply(in: folder))
+        #expect(PhotonMaster.address(in: folder)?.host == "photonmaster.online-fix.me")
+        #expect(PhotonMaster.address(in: folder)?.port == 5058)
+        // Their master serves one region, by its own name.
+        #expect(PhotonMaster.address(in: folder)?.region == "ua.onlinefix")
+        // A second install says nothing new about it.
+        #expect(!PhotonMaster.apply(in: folder))
+        PhotonMaster.remove(from: folder)
+        #expect(PhotonMaster.address(in: folder) == nil)
+    }
+
+    /// Which fix gets their master: one on their shared app, not one on Photon's.
+    @Test func onlyAGameOnTheirSharedAppIsRerouted() {
+        let patched = ["Game_Data/Managed/Assembly-CSharp.dll"]
+        #expect(PhotonMaster.applies(photonPatched: patched, keepRealAppID: false,
+                                     sharesAppID: true))
+        // It keeps its own app id, so its app exists on Photon's network.
+        #expect(!PhotonMaster.applies(photonPatched: patched, keepRealAppID: true,
+                                      sharesAppID: true))
+        // Its own id was left in place, so the shared app is not what it uses.
+        #expect(!PhotonMaster.applies(photonPatched: patched, keepRealAppID: false,
+                                      sharesAppID: false))
+        // Nothing patched: nothing to reroute.
+        #expect(!PhotonMaster.applies(photonPatched: [], keepRealAppID: false,
+                                      sharesAppID: true))
+    }
+
+    @Test func theAddressIsReadBackTheWayItWasWritten() throws {
+        let folder = try folder([])
+        try PhotonMaster.written.write(to: folder.appendingPathComponent(PhotonMaster.file),
+                                       atomically: true, encoding: .utf8)
+        let address = try #require(PhotonMaster.address(in: folder))
+        #expect(address.host == PhotonMaster.host)
+        #expect(address.port == PhotonMaster.port)
+        #expect(address.region == PhotonMaster.region)
+    }
 }

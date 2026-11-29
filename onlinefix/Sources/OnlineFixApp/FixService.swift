@@ -357,6 +357,7 @@ enum FixService {
             FixPlan.relative(URL(fileURLWithPath: $0), in: folder)
         }
         recipe.photonIDs = outcome.photonTargets
+        ensurePhotonMaster(&recipe, folder: folder, outcome: &outcome)
         var fileIDs: [String: [String]] = [:]
         for relative in recipe.photonPatched ?? [] {
             let file = folder.appendingPathComponent(relative)
@@ -567,6 +568,7 @@ enum FixService {
             recordPhotonPatch(&recipe, folder: folder)
             let macPatched = repatchMacBuild(recipe, folder: folder, outcome: &outcome)
             let authPatched = repatchPhotonAuth(recipe, folder: folder, outcome: &outcome)
+            ensurePhotonMaster(&recipe, folder: folder, outcome: &outcome)
             // Photon's own answer outranks the recipe's idea of which auth the game
             // wants: a game that was patched with the type its app refuses says so in
             // its log, and moving to the other type is the difference between the fix
@@ -590,6 +592,7 @@ enum FixService {
         auditRepair(&recipe, folder: folder, appID: appID, name: name, outcome: &outcome)
         recordPhotonPatch(&recipe, folder: folder)
         repatchMacBuild(recipe, folder: folder, outcome: &outcome)
+        ensurePhotonMaster(&recipe, folder: folder, outcome: &outcome)
         repatchPhotonAuth(recipe, folder: folder, outcome: &outcome)
         ensureWine(recipe, appID: appID)
         prepareLaunchOverrides(recipe: recipe, folder: folder)
@@ -696,6 +699,21 @@ enum FixService {
 
     /// Re-applies the Photon swap after a restore and records any file it newly
     /// patched, so uninstall knows which backups to put back.
+    /// Points the game at OnlineFix's own master server when their shared app is the
+    /// one it runs on. It is a setting, not a byte: the autopilot applies it at startup.
+    private static func ensurePhotonMaster(_ recipe: inout FixRecipe, folder: URL,
+                                           outcome: inout Outcome) {
+        guard PhotonMaster.applies(photonPatched: recipe.photonPatched ?? [],
+                                   keepRealAppID: recipe.keepRealAppID,
+                                   sharesAppID: !(recipe.photonIDs ?? []).isEmpty)
+        else { return }
+        guard PhotonMaster.apply(in: folder) else { return }
+        let note = "Photon is reached through OnlineFix's own master server "
+            + "(\(PhotonMaster.address)); its apps do not exist on Photon's network."
+        recipe.notes.append(note)
+        if !outcome.notes.contains(note) { outcome.notes.append(note) }
+    }
+
     private static func recordPhotonPatch(_ recipe: inout FixRecipe, folder: URL) {
         guard recipe.photonSwap,
               !(recipe.photonPatched ?? []).isEmpty || !(recipe.photonIDs ?? []).isEmpty
