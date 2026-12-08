@@ -5,6 +5,22 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.15</title>
+      <pubDate>Tue, 08 Dec 2026 03:20:39 GMT</pubDate>
+      <sparkle:version>0.8.15</sparkle:version>
+      <sparkle:shortVersionString>0.8.15</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">Games with a launch option like `WINEMSYNC=1 %command%` start again.
+
+- Steam on macOS ran that line without a shell, so it took `WINEMSYNC=1` for the program to run and stopped with &quot;Failed to start process for this game: OS error 260&quot;. DmC Devil May Cry and Devil May Cry HD Collection both use such launch options.
+- macSteam now hands any launch option that begins with `NAME=value` to a shell first, exactly as Linux Steam does. Options that do not begin that way are left untouched, so games that already launch behave exactly as before.
+- Fixed &quot;Keep real AppID&quot; games being left out of OnlineFix&#x27;s routing file, which quietly routed them through Spacewar (480) anyway.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.15/macSteam-0.8.15.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="j5g0Z1+4ZQYwGRj/dm4M4rff+PLse8bkAPI7nl0nu7kWUqeQbzaFo14LVbvCp0tHd6CibLbhS9vm0nI/P4EvAw=="
+                 length="90344623" />
+    </item>
+    <item>
       <title>Version 0.8.14</title>
       <pubDate>Sun, 29 Nov 2026 09:37:59 GMT</pubDate>
       <sparkle:version>0.8.14</sparkle:version>
