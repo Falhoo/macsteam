@@ -22,15 +22,19 @@ if [ ! -d "$APP" ]; then
 fi
 
 STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
+# create-dmg writes a read-write image next to the output and only removes it when
+# it runs to the end, so build and convert in a directory that goes away with us.
+BUILD="$(mktemp -d)"
+trap 'rm -rf "$STAGE" "$BUILD"' EXIT
 
 ditto "$APP" "$STAGE/macSteam.app"
-ln -s /Applications "$STAGE/Applications"
 rm -f "$OUT"
 
 if command -v create-dmg >/dev/null 2>&1; then
     # create-dmg exits non-zero on some macOS versions even when the image was
     # written, so the file is what says whether it worked.
+    # --app-drop-link makes the Applications shortcut itself; a shortcut staged
+    # here first would be followed, and "ln" would then find /Applications/Applications.
     create-dmg \
         --volname "macSteam" \
         --background "$BACKGROUND" \
@@ -40,15 +44,16 @@ if command -v create-dmg >/dev/null 2>&1; then
         --icon "macSteam.app" 175 190 \
         --hide-extension "macSteam.app" \
         --app-drop-link 425 190 \
-        "$OUT" \
+        "$BUILD/macSteam.dmg" \
         "$STAGE" || true
+    [ -f "$BUILD/macSteam.dmg" ] && mv "$BUILD/macSteam.dmg" "$OUT"
 fi
 
 if [ ! -f "$OUT" ]; then
     echo "create-dmg unavailable or failed; writing a plain image" >&2
     rm -f "$STAGE/Applications"
     ln -s /Applications "$STAGE/Applications"
-    hdiutil create -volname "macSteam" -srcfolder "$STAGE" -ov -format UDZO "$OUT"
+    hdiutil create -volname "macSteam" -srcfolder "$STAGE" -ov -format UDZO -quiet "$OUT"
 fi
 
 echo "created: $OUT"
