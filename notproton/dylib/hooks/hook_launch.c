@@ -125,6 +125,11 @@ static uint64_t np_hook_vr_support(void *self, uint32_t appid, char **arguments)
     return ret;
 }
 
+// The command-line parser itself, hooked at its own address. Steam used to import it
+// from one of its own libraries, which is what the rebinding above caught; the
+// December client calls it directly, so nothing is left to rebind and every launch
+// option that starts with a NAME=value was handed to the system unparsed — which is
+// "Failed to start process for this game: OS error 260" for the player.
 static np_patch_entry_t g_hooks[] = {
     {
         .label      = "LaunchBuilder::SteamVRSupportCheck",
@@ -132,10 +137,20 @@ static np_patch_entry_t g_hooks[] = {
         .entry      = (void *)np_hook_vr_support,
         .trampoline = &orig_vr_support,
     },
+    {
+        .label      = "V_ParseShellCommandLinePOSIX",
+        .entry      = (void *)np_hook_parse_shell,
+        .trampoline = (void **)&orig_parse_shell,
+        .optional   = 1,
+    },
 };
 
 int np_hooks_launch_count(void) {
-    return np_shell_wrapped ? (int)(sizeof(g_hooks) / sizeof(g_hooks[0])) : 0;
+    if (!np_shell_wrapped)
+        return 0;
+    // The VR hook always rides along; the parser hook only when it is the way the
+    // wrapping happens (a rebound import needs no hook of its own).
+    return g_hooks[1].address ? 2 : 1;
 }
 
 np_patch_entry_t *np_hooks_launch_defs(void) {
@@ -159,12 +174,20 @@ void np_hooks_launch_install(const struct mach_header_64 *mh, intptr_t slide) {
 
     int rebound = np_rebind_import(mh, slide, "_" NP_PARSE_SYM_POSIX,
                                    (void *)np_hook_parse_shell);
-    np_shell_wrapped = rebound > 0;
-    if (rebound > 0)
+    if (rebound > 0) {
+        np_shell_wrapped = 1;
         NP_LOG("[launch] V_ParseShellCommandLinePOSIX: %d import slot(s) rebound", rebound);
-    else
-        NP_WARN("[launch] V_ParseShellCommandLinePOSIX: no import slot in steamclient "
-                "(rc=%d), launches keep running without a shell", rebound);
+    } else if (orig_parse_shell) {
+        // No import slot to rebind: the client calls the parser directly, so the
+        // function itself is patched where dlsym found it.
+        g_hooks[1].address = (uintptr_t)orig_parse_shell;
+        np_shell_wrapped   = 1;
+        NP_LOG("[launch] V_ParseShellCommandLinePOSIX: no import slot (rc=%d), hooking "
+               "the parser itself @ %p", rebound, orig_parse_shell);
+    } else {
+        NP_WARN("[launch] V_ParseShellCommandLinePOSIX: no import slot (rc=%d) and no "
+                "symbol, launches keep running without a shell", rebound);
+    }
 
     // Steam frees this string itself, so it has to be grown with Steam's allocator as a
     // plain realloc would crash.

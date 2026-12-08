@@ -219,27 +219,33 @@ int main(void) {
     keeps("--cwd client_pc\\root\\bin\\pc", "--cwd client_pc\\root\\bin\\pc", NULL);
     np_shell_wrapped = 1;
 
-    printf("== the shell is used only when an import slot was rebound ==\n");
+    // A rebound import needs no hook of its own; with no import slot the parser is
+    // patched at the address dlsym gives, which is the December client's shape.
+    printf("== without an import slot the parser itself is hooked ==\n");
     int rcs[] = { -1, 0, 1, 2 };
     for (size_t i = 0; i < sizeof(rcs) / sizeof(rcs[0]); i++) {
-        rebind_rc        = rcs[i];
-        np_shell_wrapped = -1;
+        rebind_rc = rcs[i];
+        g_hooks[1].address = 0;
+        np_shell_wrapped   = -1;
         np_hooks_launch_install(NULL, 0);
-        if (np_shell_wrapped != (rcs[i] > 0)
-            || np_hooks_launch_count() != (rcs[i] > 0 ? 1 : 0)) {
-            printf("FAIL rebind rc=%d left np_shell_wrapped=%d, %d hook(s)\n",
-                   rcs[i], np_shell_wrapped, np_hooks_launch_count());
+        int expected_hooks = rcs[i] > 0 ? 1 : 2;
+        int hooked_at_addr = g_hooks[1].address != 0;
+        if (np_shell_wrapped != 1 || np_hooks_launch_count() != expected_hooks
+            || hooked_at_addr != (rcs[i] <= 0)) {
+            printf("FAIL rebind rc=%d left np_shell_wrapped=%d, %d hook(s), address=%d\n",
+                   rcs[i], np_shell_wrapped, np_hooks_launch_count(), hooked_at_addr);
             failures++;
         } else {
-            printf("  ok    rebind rc=%d, wrapped=%d, %d hook(s)\n",
-                   rcs[i], np_shell_wrapped, np_hooks_launch_count());
+            printf("  ok    rebind rc=%d, wrapped=%d, %d hook(s), hooked at address=%d\n",
+                   rcs[i], np_shell_wrapped, np_hooks_launch_count(), hooked_at_addr);
         }
     }
 
     printf("== NOTPROTON_DISABLE=launch turns off the shell and the backslash hook ==\n");
-    rebind_rc        = 1;
-    np_shell_wrapped = 0;
-    launch_disabled  = 1;
+    rebind_rc          = 1;
+    np_shell_wrapped   = 0;
+    g_hooks[1].address = 0;
+    launch_disabled    = 1;
     np_hooks_launch_install(NULL, 0);
     launch_disabled  = 0;
     if (np_shell_wrapped || np_hooks_launch_count() != 0) {

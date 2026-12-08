@@ -651,3 +651,37 @@ and stops, instead of ping-ponging to Steam and back on the next launch.
 - The app bundle's copy of the payload is what a test launch installs, not the working
   tree. A stale `Resources/autopilot/MacsteamAutopilot.dll` made a new build look
   broken in exactly the ways the old one was.
+
+## "Failed to start process for this game: OS error 260" (8 December 2026)
+
+Not an OnlineFix fault, and not the game's: it is Steam's macOS client reading a
+launch option line it has no shell for. Linux Steam parses
+`WINEMSYNC=1 CX_GRAPHICS_BACKEND=d3dmetal %command%` with
+`V_ParseShellCommandLinePOSIX`, which knows a leading `NAME=value` is an environment
+variable. macOS Steam splits the same line on spaces and hands the pieces to
+`posix_spawn` as arguments, so **the program it tries to run is `WINEMSYNC=1`**. The
+spawn fails and Steam reports it as OS error 260. The console log says so plainly:
+
+```
+WINEMSYNC=1\0CX_GRAPHICS_BACKEND=d3dmetal\0…/notproton-26.3/./run\0waitforexitandrun\0…DMC-DevilMayCry.exe\0
+src/clientdll/user.cpp (7933) : Failed to spawn process
+GameAction [AppID 220440] : LaunchApp failed with AppError_46 with "OS Error 260"
+```
+
+NotProton used to fix this by rebinding the parser's **import slot**, which is why its
+log warned, from the 7 December client onward, `no import slot in steamclient (rc=0),
+launches keep running without a shell` — the December build calls the parser directly,
+so nothing was left to rebind and every game with a prefixed launch option stopped
+starting. Measured: `DmC Devil May Cry` (220440) failed five times in a row at 13:36
+and 13:41, and started first time after the fix.
+
+The fix lives in macSteam's own dylib (`src/feats/launch_options.c`), so it does not
+depend on NotProton's prebuilt binary: the exported parser is hooked **by address**
+(`dlsym`, `DobbyHook`) and a line that begins with `NAME=value` is handed to
+`/bin/sh -c` first. A line that does not begin that way is passed through untouched, so
+a launch that works today cannot change shape — checked with Buckshot Roulette, whose
+options are a bare `%command%` plus arguments.
+
+The NotProton source in `notproton/dylib/hooks/hook_launch.c` carries the same change
+(its `launch-shell` test asserts both paths: an import slot to rebind, or the parser
+itself to hook), for the `./build.sh --payload-from-source` route.

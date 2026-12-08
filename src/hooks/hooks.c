@@ -120,6 +120,10 @@ int sx_hooks_install_all(sx_resolve_result_t *resolved, int *total_out) {
     // routed and every game launched as itself.
     of_install_resolved(resolved);
 
+    // Launch options that begin with NAME=value never reach the game as Linux Steam
+    // runs them: this is the shell macOS Steam does not have.
+    sx_launch_options_install();
+
     sx_hooks_relaunch_install();
 
     if (total_out) *total_out = total;

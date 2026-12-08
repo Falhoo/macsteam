@@ -35,9 +35,11 @@ enum OnlineFixRoutingFile {
         }
     }
 
-    /// The manager's games minus the ones set to keep their real AppID and the
-    /// ones whose fix is no longer on disk. The entries are copied unchanged so
-    /// every patch flag the dylib reads survives.
+    /// The manager's games minus the ones whose fix is no longer on disk. A game set
+    /// to keep its real AppID stays here *with* that flag: leaving it out would say
+    /// nothing to the dylib, and absent means "route as Spacewar (480)" — the
+    /// opposite of what the player asked for. Entries are copied unchanged so every
+    /// patch flag the dylib reads survives.
     static func routedGames(from file: URL) -> [[String: Any]] {
         guard
             let data = try? Data(contentsOf: file),
@@ -50,7 +52,7 @@ enum OnlineFixRoutingFile {
         return games.filter { game in
             guard let id = game["id"] as? Int, id > 0, id != 480 else { return false }
             if broken.contains(id) { return false }
-            return !(game["keepRealAppID"] as? Bool ?? false)
+            return true
         }
     }
 

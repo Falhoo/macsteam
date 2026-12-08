@@ -33,6 +33,8 @@ SRCS := src/core/loader.c \
         src/feats/cloud.c \
         src/feats/dlc.c \
         src/feats/package.c \
+        src/feats/launch_options.c \
+        src/feats/launch_options_match.c \
         src/feats/license.c \
         src/feats/schema_owners.c \
         src/feats/depot.c \
@@ -154,7 +156,16 @@ $(OUT_DIR)/tests/license_probe: tests/license_probe.c src/feats/license.c src/fe
 	@mkdir -p $(dir $@)
 	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ tests/license_probe.c src/feats/license.c
 
-test: test-onlinefix test-manifest test-license
+LAUNCH_OPTIONS_PROBE := $(OUT_DIR)/tests/launch_options_probe
+
+test-launch-options: $(LAUNCH_OPTIONS_PROBE)
+	@$(LAUNCH_OPTIONS_PROBE)
+
+$(LAUNCH_OPTIONS_PROBE): tests/launch_options_probe.c src/feats/launch_options_match.c src/feats/launch_options_match.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c17 -Wall -Wextra -Isrc -o $@ tests/launch_options_probe.c src/feats/launch_options_match.c
+
+test: test-onlinefix test-manifest test-license test-launch-options
 	@if [ ! -d macsteam-app/Tests ]; then echo "==> No existing app tests, skipping app test suite."; exit 0; fi; \
 	 $(MAKE) $(PROBE_BIN) $(STATS_PROBE_BIN) $(AOB_PROBE_BIN) $(ANCHOR_PROBE_BIN); \
 	 echo "==> Running C stats-resolver probe..."; \
