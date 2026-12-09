@@ -5,6 +5,49 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.20</title>
+      <pubDate>Wed, 09 Dec 2026 10:52:03 GMT</pubDate>
+      <sparkle:version>0.8.20</sparkle:version>
+      <sparkle:shortVersionString>0.8.20</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">## The door the OnlineFix loader needs was never opened
+
+Installing a fix looked complete — files in place, game starts, overlay up — and online
+play still failed with `CustomAuthenticationFailed`.
+
+The cause was one variable. NotProton exports its own `WINEDLLOVERRIDES` into the game&#x27;s
+environment, and Wine ignores the prefix&#x27;s `DllOverrides` whenever that variable is set.
+So `winmm.dll` was always Wine&#x27;s own copy, OnlineFix&#x27;s loader never started,
+`Custom.dll` never ran, and nothing was patched at runtime. The names now go into the
+app&#x27;s launch options — through Steam&#x27;s UI when it is running, through the config file
+when it is not — which is the copy Wine is given. A game missing them is reported
+(`OF115`).
+
+With the chain actually running, two more gaps showed up and are fixed:
+
+- **`Exception` after a test.** The game&#x27;s own `PhotonSetAppId` copies Photon&#x27;s
+  alternative port set (27000/27001/27002) into the client on every connect, while their
+  master answers on 5058 only. The client&#x27;s next connect was refused on 27000 and the
+  game showed that refusal as &quot;Exception&quot;. The alternative set now names 5058 and leaves
+  the master and game-server ports at zero, so whatever the game copies is right.
+- **Auth type.** OnlineFix&#x27;s own plugin forces the enum&#x27;s Custom member on every
+  authenticate, after the game fills in the rest; the payload now re-asserts it the same
+  way, and raises `ObjectsInOneUpdate` to 10 as their hook does. In these Photon builds
+  `Custom` is 0 and `None` is 255, which is why &quot;force custom&quot; reads as &quot;force 0&quot; in
+  their IL.
+
+The autopilot also settles 15 seconds before attaching to Mono: a thread that attaches
+into Unity&#x27;s first domain reload faults inside the runtime, which is what the occasional
+crash at startup was.
+
+Tested on R.E.P.O.: name server, master, lobby and a room, all through
+`photonmaster.online-fix.me:5058`.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.20/macSteam-0.8.20.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="weyRvo9iU3wUw5aZZdt1PJ1UJ4rJNPPRFRObbR1ndiNj1DOp8Ud7dt1cF+nTYIvZar8GCh9w6LsfiC24z7bIDA=="
+                 length="82272641" />
+    </item>
+    <item>
       <title>Version 0.8.19</title>
       <pubDate>Wed, 09 Dec 2026 08:00:45 GMT</pubDate>
       <sparkle:version>0.8.19</sparkle:version>
