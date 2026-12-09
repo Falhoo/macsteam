@@ -278,6 +278,7 @@ if CommandLine.arguments.contains("--install") {
         FileHandle.standardError.write(Data("macsteam.dylib is missing from this app.\n".utf8))
         exit(EXIT_FAILURE)
     }
+    CrossOverCrack.install()
     do {
         try SteamInstaller.install(sourceDylib: dylib)
         print("Installed macSteam into /Applications/Steam.app")

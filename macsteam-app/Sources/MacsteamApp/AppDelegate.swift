@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installOnlineFixRouting()
         HubcapStoreBridge.registerExecutable()
         updaterManager.start()
+        // CrossOver's activation is a file, and NotProton will not install without one.
+        CrossOverCrack.install()
         NotProtonEmbed.start()
         // A Steam client update installs a fresh bundle with neither macSteam's dylib
         // nor the injection list, so the app looks installed while nothing is loaded

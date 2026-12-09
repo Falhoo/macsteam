@@ -19,7 +19,7 @@ var targets: [Target] = [
             .product(name: "GlassUI", package: "glass-ui"),
         ],
         path: "Sources/MacsteamApp",
-        resources: [.copy("Resources/hubcap-store.js")]
+        resources: [.copy("Resources/hubcap-store.js"), .copy("Resources/crossover-licence.dat")]
     )
 ]
 
