@@ -5,6 +5,21 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.17</title>
+      <pubDate>Wed, 09 Dec 2026 06:22:50 GMT</pubDate>
+      <sparkle:version>0.8.17</sparkle:version>
+      <sparkle:shortVersionString>0.8.17</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">CrossOver is activated on first launch.
+
+- CrossOver only reads a small licence file and its signature, so macSteam now writes both on launch (and from `--install`) when there is no licence yet. A licence you already have is left untouched.
+- The licence ships encrypted inside the app rather than as plain text, so it is not identifiable by looking at the files or the source.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.17/macSteam-0.8.17.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="4QcIQ5PLRgwYGKSrl7QvNeB+0LWfSCee7zgBkas2Oifcf9i4Jnc/habapGLECcTpCBQeUcjAyhS1ahgW/3ugAQ=="
+                 length="82231852" />
+    </item>
+    <item>
       <title>Version 0.8.16</title>
       <pubDate>Wed, 09 Dec 2026 06:02:26 GMT</pubDate>
       <sparkle:version>0.8.16</sparkle:version>
