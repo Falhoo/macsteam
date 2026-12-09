@@ -5,6 +5,22 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.16</title>
+      <pubDate>Wed, 09 Dec 2026 06:02:26 GMT</pubDate>
+      <sparkle:version>0.8.16</sparkle:version>
+      <sparkle:shortVersionString>0.8.16</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">Staying installed across Steam client updates, and a working installer image.
+
+- A Steam update replaces its own app bundle: macSteam&#x27;s dylib is deleted, the injection list is reset, and the NotProton dylib goes with it. The app looked installed while nothing was loaded and every game ran without the fixes. macSteam now notices on launch that the bundle no longer carries it and puts the install back, NotProton&#x27;s dylib included.
+- If macOS refuses the write (App Management permission is tied to the app&#x27;s signature, so a new build loses it), the install is repeated with administrator rights instead of failing outright, and the App Management alert is shown if that is refused too.
+- The installer image now really has its background and icon layout. create-dmg had been failing on every build and the plain fallback was shipped instead, leaving 250 MB read-write images behind each time.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.16/macSteam-0.8.16.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="mi2DZDLT8XPqIsdsUiz5TMLnz1t28shOeLbOrr4AFpBJZtmwtcufgNq5HVBBxqf0zdN4xw80O2Uvu3bY0Q3SAg=="
+                 length="82225460" />
+    </item>
+    <item>
       <title>Version 0.8.15</title>
       <pubDate>Tue, 08 Dec 2026 03:20:39 GMT</pubDate>
       <sparkle:version>0.8.15</sparkle:version>
