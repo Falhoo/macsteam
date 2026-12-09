@@ -552,8 +552,9 @@ extension PhotonAuth {
             // keeps a set of what has been tried, so this cannot ping-pong.
             return usable.first { $0 == (current == .steam ? .custom : .steam) }
                 ?? usable.first { $0 != .none }
-        case .appIDRefused, .regionRefused:
-            // The server hosts another app id, which no auth type changes.
+        case .appIDRefused, .regionRefused, .capacityReached:
+            // The server hosts another app id, or that app is full: neither is
+            // something the auth type changes.
             return nil
         case .authRefused:
             // Nothing more specific: only change the type if it has not been tried.

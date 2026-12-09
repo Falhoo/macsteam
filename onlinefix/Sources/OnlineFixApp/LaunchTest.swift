@@ -54,6 +54,11 @@ enum LaunchTest {
             switch self {
             case .drmStub, .crashHandler, .overlay, .dllList, .onlineFixInterface, .missingDLL:
                 return true
+            case .online:
+                // The online service refusing is repairable when Photon's own log names
+                // a reason a different app or server answers; the repair pass decides,
+                // and leaves the install alone when nothing applies.
+                return true
             default: return false
             }
         }

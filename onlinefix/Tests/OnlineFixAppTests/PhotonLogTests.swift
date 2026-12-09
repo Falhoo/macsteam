@@ -121,4 +121,31 @@ struct PhotonLogTests {
         defer { try? FileManager.default.removeItem(at: game) }
         #expect(PhotonLog.read(gameFolder: game, prefix: nil) == nil)
     }
+
+    /// A full app is not a refusal of this player: Photon names a cap, and the fix
+    /// answers it by moving to the other app of the pair rather than by changing
+    /// anything about the game.
+    @Test
+    func aFullAppIsItsOwnFailure() {
+        let named = PhotonLog.parse(
+            "Photon: DisconnectCause MaxCCUReached while joining a room\n",
+            source: URL(fileURLWithPath: "/game/Player.log"))
+        #expect(named.failure == .capacityReached)
+        #expect(named.isFailure)
+
+        let coded = PhotonLog.parse(
+            "OperationResponse 230: ReturnCode: 32765 (MaxCcuReached)\n",
+            source: URL(fileURLWithPath: "/game/Player.log"))
+        #expect(coded.failure == .capacityReached)
+    }
+
+    /// The ticket rule must not swallow a cap: "MaxCCUReached" mentions no app and no
+    /// ticket, and a game that prints both still reaches the cap as the reason.
+    @Test
+    func aCapOutranksNothingElse() {
+        let both = PhotonLog.parse(
+            "Getting Steam Auth Ticket...\nDisconnect cause: MaxCCUReached\n",
+            source: URL(fileURLWithPath: "/game/Player.log"))
+        #expect(both.failure == .capacityReached)
+    }
 }

@@ -732,6 +732,69 @@ enum FixService {
         if !outcome.notes.contains(note) { outcome.notes.append(note) }
     }
 
+    /// Moves a Photon game to the next plan after the network refused it, and records
+    /// it. Called after a launch test whose log named a refusal the *files* cannot fix:
+    /// an app that is full, a master that does not host the id, an app that wants a
+    /// different auth. Returns true when something was changed, so the caller can try
+    /// the game again.
+    @discardableResult
+    static func escalatePhoton(appID: Int, name: String, folder: URL,
+                               recipe: inout FixRecipe,
+                               failure: PhotonLog.Evidence.Failure,
+                               progress: @escaping @Sendable (String) -> Void = { _ in }) -> Bool {
+        let candidates = PhotonPatch.scan(in: folder)
+        let current = PhotonLadder.current(in: folder, candidates: candidates)
+        let tried = PhotonLadder.tried(in: recipe.notes)
+        guard let plan = PhotonLadder.next(after: failure, current: current, tried: tried) else {
+            return false
+        }
+
+        progress("Trying Photon through \(plan.title)…")
+        var changed = false
+        if let ids = plan.ids {
+            let report = PhotonPatch.autoPatch(in: folder, realtime: ids.realtime,
+                                               voice: ids.voice)
+            if report.written.isEmpty { return false }
+            recipe.photonPatched = Array(Set(report.written.map {
+                FixPlan.relative(URL(fileURLWithPath: $0), in: folder)
+            })).sorted()
+            recipe.photonIDs = report.targets
+            var fileIDs: [String: [String]] = [:]
+            for relative in recipe.photonPatched ?? [] {
+                let file = folder.appendingPathComponent(relative)
+                guard let data = try? Data(contentsOf: file, options: [.mappedIfSafe]) else {
+                    continue
+                }
+                let carrying = report.targets.filter { PhotonPatch.carries(data, id: $0) }
+                if !carrying.isEmpty { fileIDs[relative] = carrying }
+            }
+            recipe.photonFileIDs = fileIDs
+            changed = true
+        } else {
+            // Back to the game's own files: the swap kept them, and nothing else has
+            // to move.
+            let restored = (try? PhotonIDs.apply(gameFolder: folder, realtime: "", voice: "")) ?? []
+            guard !restored.isEmpty else { return false }
+            recipe.photonPatched = []
+            recipe.photonIDs = []
+            recipe.photonFileIDs = [:]
+            changed = true
+        }
+
+        if plan.usesMaster {
+            PhotonMaster.apply(in: folder)
+        } else {
+            PhotonMaster.remove(from: folder)
+        }
+
+        let note = PhotonLadder.note(for: plan)
+        if !recipe.notes.contains(where: { $0.hasPrefix(PhotonLadder.notePrefix) && $0 == note }) {
+            recipe.notes.append(note)
+        }
+        recipe.notes.append(PhotonLadder.explanation(plan))
+        return changed
+    }
+
     private static func recordPhotonPatch(_ recipe: inout FixRecipe, folder: URL) {
         guard recipe.photonSwap,
               !(recipe.photonPatched ?? []).isEmpty || !(recipe.photonIDs ?? []).isEmpty

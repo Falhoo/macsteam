@@ -432,6 +432,66 @@ enum FixAudit {
                     remedy: "Put the real AppID back in the file.")
         }
 
+        // MARK: PlayFab
+
+        // PlayFab is an account service, not a game server, so the only question is how
+        // the game signs in. A title the fix cannot change, and a login the game's own
+        // SDK offers, are both readable from the folder; what the game actually called
+        // is in its log. Nothing here copies a file: the evidence decides whether the
+        // player is told a ticket is needed, or that one was refused.
+        let playFab = PlayFab.evidence(folder: folder, prefix: scan.prefix)
+        if playFab.isPlayFab {
+            let verdict = PlayFab.verdict(playFab, ownsApp: log?.ownsApp)
+            switch verdict {
+            case .localLogin:
+                report.findings.append(FixFinding(
+                    code: "OF090", level: .notice,
+                    title: "PlayFab signs in without Steam",
+                    detail: "The game's PlayFab client offers "
+                        + playFab.localLogins.map(\.title).joined(separator: ", ")
+                        + ", so the account it makes is local and no Steam ticket is checked.",
+                    remedy: "Nothing to do: this login works whatever the account owns."))
+            case .steamOnly:
+                report.findings.append(FixFinding(
+                    code: "OF091", level: .warning,
+                    title: "PlayFab signs in with Steam's ticket",
+                    detail: "The only login this game's PlayFab client offers is Steam's "
+                        + "ticket, and PlayFab validates it against the app id the title "
+                        + "names. An account that does not own the game cannot produce one "
+                        + "for the game itself.",
+                    remedy: "The fix's loader supplies a ticket for the AppID the game runs "
+                        + "as, so the game has to run as that AppID and the title has to "
+                        + "accept it. macSteam routes the game as 480 for that reason."))
+            case .ticketRefused:
+                report.findings.append(FixFinding(
+                    code: "OF092", level: .warning,
+                    title: "PlayFab refused the Steam ticket",
+                    detail: "PlayFab answered that the ticket is not valid for this title: "
+                        + (playFab.line ?? "the log names the refusal") + ". PlayFab checks "
+                        + "the ticket against the app id the title was registered with, not "
+                        + "the one the game is running as.",
+                    remedy: "Run the game as its own AppID if the account owns it, or keep "
+                        + "OnlineFix's loader in place so the ticket the game sends is the "
+                        + "one that loader answers for."))
+            case .titleRefused:
+                report.findings.append(FixFinding(
+                    code: "OF093", level: .blocking,
+                    title: "PlayFab does not know the title",
+                    detail: "PlayFab answered that the title this build asks for does not "
+                        + "exist, or is not enabled: " + (playFab.line ?? "the log says so")
+                        + ". The title id is compiled into the game, so no file in the game "
+                        + "folder changes it.",
+                    remedy: "Use a package built for this game's own title; a package for "
+                        + "another region or store cannot sign in."))
+            case .notPlayFab:
+                break
+            }
+            if !playFab.libraries.isEmpty {
+                report.notes.append("\(name) signs in through PlayFab ("
+                    + playFab.libraries.joined(separator: ", ") + ").")
+            }
+        }
+
         // MARK: The Photon patch
 
         let packageSaysPhoton = package?.iniValues["photonintegration"]?.lowercased() == "true"

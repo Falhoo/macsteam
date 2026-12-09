@@ -29,6 +29,20 @@ enum LaunchTestRepair {
         let scan = GameScan.read(folder: folder, appID: appID, name: name)
         var report = Report()
 
+        // Photon's own answer can argue for a different app or a different server even
+        // when every file is in place. That is a plan change, not a file repair, so it
+        // is decided before the audit and from the log alone.
+        if let log = PhotonLog.read(gameFolder: folder, prefix: scan.prefix),
+           log.failure != .none,
+           FixService.escalatePhoton(appID: appID, name: name, folder: folder,
+                                     recipe: &recipe, failure: log.failure,
+                                     progress: progress) {
+            report.changed = true
+            report.notes.append("Photon was refused (" + log.failure.rawValue
+                + "), so the fix is trying a different app and server.")
+            report.actions.append("Photon plan changed after \(log.failure.rawValue)")
+        }
+
         switch result.issue {
         case .drmStub:
             applyStub(folder: folder, scan: scan, appID: appID, recipe: &recipe,

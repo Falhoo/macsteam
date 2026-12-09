@@ -41,6 +41,19 @@ enum PhotonIDs {
     /// Where a Unity game keeps its data, and the backups this makes.
     private static let backupSuffix = ".onlinefix-photon-backup"
 
+    /// True when the game still has the untouched copy of a file this replaced, which
+    /// is what makes it possible to go back to the game's own Photon app.
+    static func hasBackup(gameFolder: URL) -> Bool {
+        let fm = Paths.fm
+        guard let walk = fm.enumerator(at: gameFolder, includingPropertiesForKeys: nil) else {
+            return false
+        }
+        for case let url as URL in walk where url.pathExtension != "app" {
+            if url.lastPathComponent.hasSuffix(backupSuffix) { return true }
+        }
+        return false
+    }
+
     /// Applies the IDs to the game files. Both empty restores the backups.
     /// Returns the files written.
     @discardableResult

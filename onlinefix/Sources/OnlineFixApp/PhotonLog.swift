@@ -41,6 +41,9 @@ enum PhotonLog {
             /// The app does not accept the auth type the client sent: "Authentication
             /// type not supported" means the app is registered for another one.
             case authTypeRefused
+            /// The app is full: Photon answered `MaxCCUReached`, which is a count of
+            /// players on that one app, not a refusal of this player.
+            case capacityReached
             /// Photon refused the credentials for another reason, or never connected.
             case authRefused
         }
@@ -52,6 +55,7 @@ enum PhotonLog {
             case .appIDRefused: return "Photon refused the app id"
             case .regionRefused: return "The server does not host this app id"
             case .authTypeRefused: return "Photon does not accept the auth type used"
+            case .capacityReached: return "The Photon app is full"
             case .authRefused: return "Photon refused the connection"
             }
         }
@@ -86,6 +90,10 @@ enum PhotonLog {
                     + "credentials were refused before any room was joined. Which type it "
                     + "wants is the app's setting, not the game's: a Steam-auth app takes the "
                     + "game's own ticket, OnlineFix's apps take custom auth."
+            case .capacityReached:
+                text += " Photon answered `MaxCCUReached`: the app the game connected to has "
+                    + "no room for another player. A cap belongs to one app, and OnlineFix's "
+                    + "master hosts two of them, so the other one still has room."
             case .authRefused:
                 text += " The credentials Photon received were refused before any room was "
                     + "joined."
@@ -113,6 +121,9 @@ enum PhotonLog {
                     + "shared app with the custom auth the fix writes, and an owned one on the "
                     + "game's own app with Steam's ticket. Which of the two is in the files is "
                     + "what the app id says."
+            case .capacityReached:
+                return "Move the game to the other of the two apps the master hosts and try "
+                    + "again; both are theirs, so players are still in the same place."
             case .authRefused:
                 return "Read the lines above; they name what Photon objected to."
             }
@@ -125,10 +136,13 @@ enum PhotonLog {
     /// Photon's Authenticate return codes for credentials it would not take.
     static let authCodes: Set<Int> = [32755, 32756, 32757]
 
+    /// Photon's `ErrorCode.MaxCcuReached`: the app is at its player cap.
+    static let capacityCodes: Set<Int> = [32765]
+
     /// Lines that carry a Photon or auth answer, kept for the report.
     static let interesting = ["photon", "eos auth", "auth ticket", "returncode",
                              "failed to connect", "failed to authenticate", "disconnect",
-                             "authenticat", "app id", "appid"]
+                             "authenticat", "app id", "appid", "ccu"]
 
     /// The Photon patch's own log, if the diagnostic plugin has been run.
     static let pluginLog = "photondiag.log"
@@ -286,7 +300,7 @@ enum PhotonLog {
         return answer
     }
 
-    private static func text(at url: URL) -> String? {
+    static func text(at url: URL) -> String? {
         guard let data = tail(of: url) else { return nil }
         // UTF-8 first; the replacement decoder never fails, so one bad byte in a
         // log does not throw the whole answer away.
@@ -370,6 +384,18 @@ enum PhotonLog {
         // Their master's way of saying it hosts another app, and its refusal of the
         // ticket a game made up for itself.
         if said.contains("invalidregion") { return .regionRefused }
+        // "MaxCCUReached" is Photon's own spelling; a game prints it as a reason for
+        // leaving a room, and some builds write the code number instead of the name, so
+        // the whole log is checked and not just the message of an operation response.
+        let full = text.lowercased().replacingOccurrences(of: " ", with: "")
+        if said.contains("maxccu") || said.contains("ccureached")
+            || said.contains("cculimit") || said.contains("appisfull")
+            || said.contains("serveriscurrentlyfull")
+            || full.contains("maxccu") || full.contains("ccureached")
+            || full.contains("cculimit") {
+            return .capacityReached
+        }
+        if let returnCode, capacityCodes.contains(returnCode) { return .capacityReached }
         if said.contains("online-fix.meserverrejectedauthentication") { return .ticketRejected }
         // Photon's DisconnectCause spells a refused custom login
         // "CustomAuthenticationFailed". The custom provider is what hands Steam's ticket
