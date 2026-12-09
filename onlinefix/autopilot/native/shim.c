@@ -133,10 +133,21 @@ static void* wait_for_domain(mono_get_root_domain_fn root_domain) {
 static DWORD WINAPI boot(LPVOID unused) {
     (void)unused;
     api mono;
+    note("boot");
     if (!resolve(&mono)) { note("runtime API incomplete"); return 0; }
+    note("resolved");
 
     void* domain = wait_for_domain(mono.root_domain);
     if (!domain) { note("no domain"); return 0; }
+    note("domain");
+
+    /* Unity reloads its application domain once during startup, and a thread that
+       attaches into that reload faults inside Mono instead of being told to wait:
+       "Finished resetting the current domain" sits right beside the crash. Nothing
+       here is needed that early — the payload waits for the engine before it touches
+       Photon — so the thread settles first and attaches into a quiet runtime. */
+    note("settling");
+    Sleep(15000);
 
     /* Attaching is what makes the managed world reachable from an unmanaged thread,
        and it only works once the runtime has finished starting, so it is retried
@@ -144,6 +155,7 @@ static DWORD WINAPI boot(LPVOID unused) {
     void* thread = NULL;
     for (int i = 0; i < 1200 && !thread; i++) {
         thread = mono.thread_attach(domain);
+        if (!thread && i == 0) note("attach retrying");
         if (!thread && mono.jit_thread_attach) thread = mono.jit_thread_attach(domain);
         if (!thread) Sleep(50);
     }

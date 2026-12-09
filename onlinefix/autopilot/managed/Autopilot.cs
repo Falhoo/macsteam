@@ -362,6 +362,7 @@ namespace Macsteam {
                 // The lobby the game makes carries a region name, and it is what a
                 // gameserver is chosen by. Its own field is the one that fills it.
                 if (lobbyRegion.Length > 0) { _lobbyRegion = lobbyRegion; SetLobbyRegion(lobbyRegion); }
+                RaiseUpdateLimit(photon);
                 Say("probe steam-valid placeholder");
                 Keep(photon, host, port, region, appId);
             } catch (Exception e) {
@@ -527,18 +528,42 @@ namespace Macsteam {
         /// 27000-27002. OnlineFix's game servers answer on the port their master hands
         /// out (5101); on the alternative one nothing answers, the client retries twice
         /// and drops the connection a second later.
-        static void ClearPortOverrides(Type photon) {
+        static void ClearPortOverrides(Type photon, int port) {
             try {
                 Type definition = FindType("Photon.Realtime.PhotonPortDefinition");
                 if (definition == null) return;
-                object current = Get(photon, "ServerPortOverrides", null);
-                if (current == null) return;
-                object game = Get(definition, "GameServerPort", current);
-                if (game is ushort && (ushort)game == 0) return;
+                // The source they are copied from, not only the copy. The game's own
+                // `PhotonSetAppId` does `ServerPortOverrides = AlternativeUdpPorts` on
+                // every connect whenever the protocol is UDP, so a name server port of
+                // 27000 is put back the moment the game connects again — and their
+                // master answers on 5058 only, so that second attempt is refused and
+                // the game shows the refusal as "Exception". Photon ships the
+                // alternative set as 27000/27001/27002, so it is pointed at their
+                // port instead; the master and game-server ports stay zero, which is
+                // what makes the client use the ones their master hands out.
+                FieldInfo alternative = definition.GetField("AlternativeUdpPorts",
+                    BindingFlags.Public | BindingFlags.Static);
+                if (alternative != null) {
+                    object current = alternative.GetValue(null);
+                    object name = current == null ? null
+                        : Get(definition, "NameServerPort", current);
+                    if (!(name is ushort) || (ushort)name != port) {
+                        object fresh = Activator.CreateInstance(definition);
+                        SetOn(fresh, "NameServerPort", (ushort)port);
+                        alternative.SetValue(null, fresh);
+                        Say("alternative ports " + port + "/0/0 (was " + (name ?? "?") + ")");
+                    }
+                }
+                object overrides = Get(photon, "ServerPortOverrides", null);
+                if (overrides == null) return;
+                object inUse = Get(definition, "GameServerPort", overrides);
+                if (inUse is ushort && (ushort)inUse == 0) return;
                 Set(photon, "ServerPortOverrides", Activator.CreateInstance(definition));
-                Say("port overrides cleared (game server was " + game + ")");
+                Say("port overrides cleared (game server was " + inUse + ")");
             } catch (Exception e) { Say("ports " + e.GetType().Name); }
         }
+
+        static bool NonZero(object port) { return port is ushort && (ushort)port != 0; }
 
         /// `DataDirector.networkRegion`: the region the game writes into the lobby it
         /// makes and into the settings just before it connects.
@@ -571,8 +596,8 @@ namespace Macsteam {
             }
             _keep = true;
             var thread = new Thread(delegate() {
-                for (int i = 0; i < 1200 && _keep; i++) {
-                    Thread.Sleep(300);
+                for (int i = 0; i < 3000 && _keep; i++) {
+                    Thread.Sleep(120);
                     try { Reapply(photon, host, port, region, appId); } catch { }
                 }
             });
@@ -610,7 +635,70 @@ namespace Macsteam {
             if (appId.Length > 0 && !appId.Equals(beforeApp)) SetOn(app, "AppIdRealtime", appId);
             // The game clears it, so it is put back as often as it is taken.
             if (_lobbyRegion.Length > 0) SetLobbyRegion(_lobbyRegion);
-            ClearPortOverrides(photon);
+            ClearPortOverrides(photon, port);
+            EnforceAuth(photon);
+        }
+
+        /// Their plugin hooks `LoadBalancingPeer.OpAuthenticate` and forces
+        /// `authValues.AuthType` to Custom as the request is built, so no client of
+        /// theirs can ever ask to be authenticated as Steam. The equivalent here is the
+        /// value the request reads: the game fills it when the player opens the online
+        /// screen, and Photon reads it a second or two later, so the same watch that
+        /// keeps `Server` set keeps this set too.
+        ///
+        /// This is the belt to the on-disk enum patch's braces. Whichever of the two the
+        /// game allows, the client asks for custom auth; a client that asks as Steam is
+        /// answered `CustomAuthenticationFailed` by their master, because it has no
+        /// Steam app to check the ticket against.
+        static void EnforceAuth(Type photon) {
+            try {
+                object values = Get(photon, "AuthValues", null);
+                if (values == null) {
+                    object client = Get(photon, "NetworkingClient", null);
+                    if (client == null) return;
+                    values = Get(client.GetType(), "AuthValues", client);
+                }
+                if (values == null) return;
+                Type type = values.GetType();
+                FieldInfo field = type.GetField("AuthType",
+                    BindingFlags.Public | BindingFlags.Instance);
+                if (field == null) {
+                    field = type.GetField("authType",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                }
+                if (field == null) return;
+                string wanted = Custom(field.FieldType);
+                if (wanted == null) return;
+                object current = field.GetValue(values);
+                if (current != null && current.ToString() == wanted) return;
+                field.SetValue(values, Enum.Parse(field.FieldType, wanted, true));
+                Say("auth type set (was '" + (current == null ? "?" : current.ToString()) + "')");
+            } catch (Exception e) { Say("auth " + e.GetType().Name); }
+        }
+
+        /// The name their enum uses for custom auth. Photon numbers it 0 in the builds
+        /// these games ship (`Custom = 0, Steam = 1, … None = 255`), so it is read by
+        /// name rather than written as a number.
+        static string Custom(Type type) {
+            try {
+                foreach (string name in Enum.GetNames(type)) {
+                    if (name.Equals("Custom", StringComparison.OrdinalIgnoreCase)) return name;
+                }
+            } catch { }
+            return null;
+        }
+
+        /// Their plugin raises `PhotonNetwork.ObjectsInOneUpdate` to 10 from the game's
+        /// own app-id setter. PUN batches the room's objects into one update, and the
+        /// default is low enough that a lobby created here arrives incomplete: the
+        /// player sees a room with nobody in it, or a join that leaves again.
+        static void RaiseUpdateLimit(Type photon) {
+            try {
+                object current = Get(photon, "ObjectsInOneUpdate", null);
+                if (current is int && (int)current >= 10) return;
+                Set(photon, "ObjectsInOneUpdate", 10);
+                Say("objects-in-update 10 (was " + (current ?? "?") + ")");
+            } catch (Exception e) { Say("objects " + e.GetType().Name); }
         }
 
         /// How long the engine has to have been running before Photon is touched, in

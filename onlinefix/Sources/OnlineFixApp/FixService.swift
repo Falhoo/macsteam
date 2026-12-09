@@ -917,16 +917,37 @@ enum FixService {
             .map(WineOverride.environment)
     }
 
-    /// The runner detects OnlineFix beside the executable and sets Wine's DLL
-    /// overrides itself. Older packs also put the same list on Steam's launch
-    /// options, where a semicolon list is split by /bin/sh unless every semicolon
-    /// is escaped. Take that old copy out and let the runner own the environment.
+    /// The proxy DLLs only load when Wine prefers the copies beside the game, and
+    /// the prefix registry alone does not say so: NotProton exports its own
+    /// `WINEDLLOVERRIDES` into the game's environment, and Wine then ignores the
+    /// registry completely. So the same names are written into the app's launch
+    /// options, which NotProton turns into that environment before it starts Wine.
+    ///
+    /// Without this the fix installs, the game starts, and none of the fix's loaders
+    /// run: `winmm.dll` is Wine's own, OnlineFix's chain never starts, the autopilot
+    /// never boots, and a Photon game talks to its own app id with the auth type the
+    /// enum patch leaves behind. Their master answers that with
+    /// `CustomAuthenticationFailed` — which looks like a wrong patch and is only a
+    /// door that was never opened.
     private static func prepareLaunchOverrides(recipe: FixRecipe, folder: URL) {
         let assignments = launchAssignments(recipe: recipe, folder: folder)
         guard !assignments.isEmpty else { return }
-        NSLog("OnlineFixLaunch clear app=%d dlls=%@", recipe.appID,
+        NSLog("OnlineFixLaunch apply app=%d dlls=%@", recipe.appID,
               assignments.joined(separator: ","))
-        clearLaunchOverrides(appID: recipe.appID, assignments: assignments)
+        // Steam's own UI is asked when it is running, because it keeps a second copy
+        // of the config in memory and writes that one back on quit; the file is the
+        // fallback for a Steam that is closed and for a build without the bridge.
+        guard let writer = OnlineFixLaunchBridge.writer else {
+            _ = LaunchOptionsStore.apply(appID: recipe.appID, assignments: assignments)
+            return
+        }
+        let appID = recipe.appID
+        Task.detached(priority: .utility) {
+            let applied = await writer(appID, assignments)
+            if !applied {
+                _ = LaunchOptionsStore.apply(appID: appID, assignments: assignments)
+            }
+        }
     }
 
     /// Old packs could leave OF111 behind when Steam's config was unreadable. The

@@ -36,7 +36,60 @@ That is the one open problem.
 | GDK warning text | changed to `This game is like one of the few that aint gonna connect, try if you want ig tho` |
 | CrossOver install merged from `macsteam-0.8.5` | done, and the OnlineFix buttons are enabled again |
 | PEAK boots | yes |
-| PEAK / R.E.P.O. Photon connect | not retested after the bundled-chain and AppID-routing changes; the earlier measurements below are historical |
+| R.E.P.O. Photon connect | **connects** (9 December): OnlineFix's master, custom auth, a lobby joined and a room made. See "What makes it connect" below |
+| PEAK Photon connect | not retested; the measurements further down are historical |
+
+## What makes it connect (9 December 2026)
+
+Three things have to be true at once, and only the third was missing until now.
+
+**1. The chain has to start.** OnlineFix's loader is `winmm.dll` (a proxy) ->
+`OnlineFix64.dll` -> everything named in `dlllist.txt` (`Custom.dll`, the game's own
+runtime, the autopilot). The prefix registry alone does not start it: NotProton exports
+its own `WINEDLLOVERRIDES=steamclient=n;…` into the game's environment, and **Wine ignores
+the prefix's `DllOverrides` whenever that variable is set.** The names therefore go on the
+app's launch options (`WINEDLLOVERRIDES="winmm=n,b;…" %command%`), which NotProton turns
+into that environment. `FixService.prepareLaunchOverrides` now writes them
+(`OF115` reports when they are missing); it used to *clear* them, on the assumption that
+the runner detected OnlineFix by itself. It does not.
+
+**2. Their plugin has to be obeyed.** `Custom.dll` (one type, `OnlineFix.Main`) applies
+three Harmony patches — read from its IL with `monodis`, its strings decoded by running it
+under Mono:
+
+| patch target | what it does |
+| --- | --- |
+| `LoadBalancingPeer.OpAuthenticate` | forces `authValues.AuthType` to the enum's **Custom** member on every authenticate, after the game has filled the rest in |
+| `LoadBalancingClient.get_NameServerAddress` | returns `photonmaster.online-fix.me:5058`, whatever the settings say |
+| `DataDirector.PhotonSetAppId` (game hook) | `PhotonNetwork.ObjectsInOneUpdate = 10` |
+
+In these builds `CustomAuthenticationType` numbers **`Custom = 0`, `Steam = 1`, `… None =
+0xFF`** — so "force 0" is custom auth, not none. The autopilot mirrors the first patch by
+re-asserting `AuthType = Custom` on the client's values (belt) on top of the on-disk
+`get_AuthType` IL patch (braces).
+
+**3. The port the client dials has to be theirs.** `DataDirector.PhotonSetAppId` does
+`ServerPortOverrides = PhotonPortDefinition.AlternativeUdpPorts` whenever the settings'
+protocol is UDP, and Photon ships that set as **27000/27001/27002**. Their master answers
+on **5058** only, so a second connect (the game's own, after the test) lands on 27000,
+is refused, and the game shows the refusal as **"Exception"**. The autopilot now points
+`PhotonPortDefinition.AlternativeUdpPorts.NameServerPort` at the master's port and leaves
+the master/game-server fields at zero, so whatever the game copies next is right; the
+watch also clears `ServerPortOverrides` itself.
+
+The shim also settles 15 s before attaching to Mono: Unity finishes its first domain reload
+shortly after the runtime appears, and a thread that attaches into that reload faults
+inside Mono ("Finished resetting the current domain" sits right beside the crash).
+
+Evidence of a good run, `macsteam-autopilot.log` in the game folder:
+
+```
+auth game type=Custom user=76561199490534468 param=- token=-
+alternative ports 5058/0/0 (was 27000)
+state ConnectingToNameServer -> Authenticating -> ConnectingToMasterServer -> ConnectedToMasterServer
+lobby joined / room 2100ms peer=Connected state=Joined inRoom=True
+ok ConnectedToMasterServer room=ok room=made
+```
 
 ## The Photon problem, precisely
 
