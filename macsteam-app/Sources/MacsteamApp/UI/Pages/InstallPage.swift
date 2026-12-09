@@ -144,9 +144,87 @@ final class InstallModel: ObservableObject {
         }
     }
 
-    // Combined install: NotProton goes in first (it sets up Steam and the CrossOver tool), then
-    // macSteam is added alongside it. Both dylibs end up in Steam's injection list.
+    // CrossOver first, because NotProton will not install without it: activate what is
+    // there, or download it when there is none and the player says yes.
     private func runInstall(dylib: URL, pinFirst: Bool) {
+        switch CrossOverCrack.locate() {
+        case .installed:
+            installNotProton(dylib: dylib, pinFirst: pinFirst)
+        case .unactivated:
+            activateCrossOver()
+            guard CrossOverCrack.isInstalled(CrossOverCrack.locate()) else {
+                refresh()
+                if confirm("CrossOver could not be activated",
+                           "NotProton needs CrossOver. You can fix this by opening CrossOver once and trying again.",
+                           confirmTitle: "Install macSteam Only") {
+                    installNotProton(dylib: dylib, pinFirst: pinFirst)
+                }
+                return
+            }
+            installNotProton(dylib: dylib, pinFirst: pinFirst)
+        case .missing:
+            let other = CrossOverCrack.variants(in: CrossOverCrack.searchDirectories).first
+            let nearby = other.map {
+                "\n\nThere is already \($0.deletingPathExtension().lastPathComponent) on this Mac. macSteam "
+                    + "installs vanilla CrossOver beside it and leaves that copy alone."
+            } ?? ""
+            guard confirm("CrossOver is not installed",
+                          "macSteam runs Windows games through CrossOver. This installer downloads the current "
+                              + "release from CodeWeavers (about 700 MB) and activates it, so there is no patcher "
+                              + "to install and no account to sign in to." + nearby,
+                          confirmTitle: "Download CrossOver") else { return }
+            runCrossOverDownload()
+            guard CrossOverCrack.isInstalled(CrossOverCrack.locate()) else {
+                refresh()
+                if confirm("CrossOver could not be installed",
+                           "NotProton needs CrossOver to run Windows games. You can install it yourself and try "
+                              + "again, or install macSteam without it.",
+                           confirmTitle: "Install macSteam Only") {
+                    installNotProton(dylib: dylib, pinFirst: pinFirst)
+                }
+                return
+            }
+            installNotProton(dylib: dylib, pinFirst: pinFirst)
+        }
+    }
+
+    /// CrossOver's own steps are async: the download is a progress-reporting wait, and
+    /// activation shells out to the bundled script. Both run in a Task that reports
+    /// stages into the page's detail line.
+    private func activateCrossOver() {
+        setWorking("Activating CrossOver…")
+        Task { @MainActor in
+            do {
+                try await CrossOverCrack.install { message in
+                    Task { @MainActor in self.detail = message }
+                }
+            } catch {
+                presentAlert("CrossOver could not be activated", error.localizedDescription, style: .warning)
+            }
+            isBusy = false
+            refresh()
+        }
+    }
+
+    private func runCrossOverDownload() {
+        setWorking("Downloading CrossOver…",
+                   detail: "About 700 MB from CodeWeavers. This takes a few minutes.")
+        Task { @MainActor in
+            do {
+                try await CrossOverCrack.install { message in
+                    Task { @MainActor in self.detail = message }
+                }
+            } catch {
+                presentAlert("CrossOver could not be installed", error.localizedDescription, style: .warning)
+            }
+            isBusy = false
+            refresh()
+        }
+    }
+
+    // NotProton goes in first (it sets up Steam and the CrossOver tool), then macSteam is
+    // added alongside it. Both dylibs end up in Steam's injection list.
+    private func installNotProton(dylib: URL, pinFirst: Bool) {
         setWorking("Installing NotProton…",
                    detail: "This can take a few minutes. Progress also shows on the NotProton Status page.")
         Task { @MainActor in

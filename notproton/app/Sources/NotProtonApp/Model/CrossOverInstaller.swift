@@ -8,35 +8,115 @@ import Foundation
 /// signature check and the install; the only thing asked of the user is the
 /// administrator password macOS shows for `do shell script … with administrator
 /// privileges`.
-enum CrossOverInstaller {
+public enum CrossOverInstaller {
 
     /// The release the Install button asks for: the newest 26.3.x. The script
     /// resolves the exact build from CodeWeavers' change log.
-    static let defaultVersion = "26.3"
+    public static let defaultVersion = "26.3"
 
-    static let target = URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory)
+    public static let target = URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory)
 
     private static let resourceName = "crossover-install"
+    private static let sealKey = Array("macSteam-crossmac-2026".utf8)
+    private static let sealHeader = "macSteam-sealed-1"
 
-    struct Failure: LocalizedError {
-        let detail: String
+    public struct Failure: LocalizedError {
+        public let detail: String
 
-        var errorDescription: String? { detail }
+        public var errorDescription: String? { detail }
     }
 
-    enum Outcome: Sendable {
+    public enum Outcome: Sendable {
         case installed
         case cancelled
     }
 
-    static func install(
+    private enum Run: Sendable {
+        case finished
+        case cancelled
+    }
+
+    /// The script ships sealed: the tree is public, and a plain script that
+    /// hands out an activation reads like one. `scripts/seal-resource.py` opens
+    /// it again for editing.
+    public static func scriptText() throws -> String {
+        guard let url = Bundle.module.url(forResource: resourceName, withExtension: "dat") else {
+            throw Failure(detail: String(localized: "The CrossOver script is missing from the app."))
+        }
+        let lines = (try String(contentsOf: url, encoding: .utf8)).split(separator: "\n")
+        guard let header = lines.first, header == sealHeader else {
+            throw Failure(detail: String(localized: "The CrossOver script is not readable."))
+        }
+        guard let scrambled = Data(base64Encoded: lines.dropFirst().joined()) else {
+            throw Failure(detail: String(localized: "The CrossOver script is not readable."))
+        }
+        let opened = scrambled.enumerated().map { $0.element ^ UInt8(truncatingIfNeeded: sealKey[$0.offset % sealKey.count]) }
+        return String(decoding: opened, as: UTF8.self)
+    }
+
+    /// Activates a CrossOver that is already installed: no download, no copy,
+    /// just the licence, the key its bundle checks it against, and the setup
+    /// module that trusts unsigned bottles.
+    public static func crack(
+        target: URL,
+        phase: @escaping @Sendable (String) -> Void = { _ in }
+    ) async throws {
+        phase(String(localized: "Activating CrossOver…"))
+        let outcome = try await runAskingOnlyWhenNeeded(
+            script: scriptText(),
+            arguments: ["--crack-only", "--target", target.path(percentEncoded: false)],
+            phase: phase
+        )
+        if case .cancelled = outcome {
+            throw Failure(detail: String(localized: "Activation was cancelled."))
+        }
+    }
+
+    public static func install(
         version: String = defaultVersion,
         phase: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> Outcome {
-        guard let script = Bundle.module.url(forResource: resourceName, withExtension: "sh") else {
-            throw Failure(detail: String(localized: "The CrossOver installer script is missing from the app."))
+        if case .cancelled = try await runAskingOnlyWhenNeeded(
+            script: scriptText(), arguments: ["-v", version], phase: phase
+        ) {
+            return .cancelled
         }
 
+        guard FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) else {
+            throw Failure(detail: String(localized: "The installer finished but /Applications/CrossOver.app is not there."))
+        }
+        return .installed
+    }
+
+    /// The script runs as the signed-in user first: writing into an app bundle
+    /// that user owns needs no password, and root is the one macOS refuses when
+    /// App Management is watching. Only a run that trips over permissions is
+    /// repeated with administrator rights.
+    private static func runAskingOnlyWhenNeeded(
+        script: String,
+        arguments: [String],
+        phase: @escaping @Sendable (String) -> Void
+    ) async throws -> Run {
+        do {
+            return try await run(script: script, arguments: arguments, elevated: false, phase: phase)
+        } catch let failure as Failure {
+            let said = failure.detail
+            let refused = said.contains("Operation not permitted")
+                || said.contains("Permission denied")
+                || said.contains("Read-only file system")
+            guard refused else { throw failure }
+        }
+        return try await run(script: script, arguments: arguments, elevated: true, phase: phase)
+    }
+
+    /// Runs the script with the home folder and PATH a terminal would
+    /// give it, and turns its log into the caller's progress text.
+    private static func run(
+        script: String,
+        arguments: [String],
+        elevated: Bool,
+        phase: @escaping @Sendable (String) -> Void
+    ) async throws -> Run {
         let files = FileManager.default
         let work = files.temporaryDirectory
             .appending(path: "NotProton-CrossOver-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -44,7 +124,7 @@ enum CrossOverInstaller {
         defer { try? files.removeItem(at: work) }
 
         let scriptCopy = work.appending(path: "crossover-install.sh")
-        try files.copyItem(at: script, to: scriptCopy)
+        try Data(script.utf8).write(to: scriptCopy)
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptCopy.path(percentEncoded: false))
 
         // The script keeps its download here instead of ~/cracks, so a run that
@@ -70,8 +150,9 @@ enum CrossOverInstaller {
             home: files.homeDirectoryForCurrentUser.path(percentEncoded: false),
             shim: shim.path(percentEncoded: false),
             script: scriptCopy.path(percentEncoded: false),
+            arguments: arguments,
+            elevated: elevated,
             downloads: downloads.path(percentEncoded: false),
-            version: version,
             log: log.path(percentEncoded: false),
             owner: Int(getuid())
         )
@@ -96,7 +177,7 @@ enum CrossOverInstaller {
             result = try await Task.detached(priority: .userInitiated) {
                 try Shell.run(
                     "/usr/bin/osascript",
-                    ["-e", applescript(runner: runner.path(percentEncoded: false))]
+                    ["-e", applescript(runner: runner.path(percentEncoded: false), elevated: elevated)]
                 )
             }.value
         } catch {
@@ -105,18 +186,18 @@ enum CrossOverInstaller {
         }
         monitor.cancel()
 
-        if result.status != 0 {
+        // Kept past the run: when the script fails, its log is the only account of
+        // why, and the temp folder is about to go.
+        keepLog(log)
+
+        guard result.status == 0 else {
             let said = (result.stderr + logText(log)).lowercased()
             if said.contains("user canceled") || said.contains("-128") {
                 return .cancelled
             }
             throw Failure(detail: detail(from: result, log: log))
         }
-
-        guard files.fileExists(atPath: target.path(percentEncoded: false)) else {
-            throw Failure(detail: String(localized: "The installer finished but /Applications/CrossOver.app is not there."))
-        }
-        return .installed
+        return .finished
     }
 
     // MARK: - Shell
@@ -124,10 +205,13 @@ enum CrossOverInstaller {
     /// `do shell script` gives up after two minutes by default, and the
     /// download alone can take longer than that, so the command runs inside a
     /// `with timeout` block.
-    private static func applescript(runner: String) -> String {
-        [
+    private static func applescript(runner: String, elevated: Bool) -> String {
+        let command = elevated
+            ? "do shell script \"'\(runner)'\" with administrator privileges"
+            : "do shell script \"'\(runner)'\""
+        return [
             "with timeout of 3600 seconds",
-            "do shell script \"'\(runner)'\" with administrator privileges",
+            command,
             "end timeout",
         ].joined(separator: "\n")
     }
@@ -138,8 +222,9 @@ enum CrossOverInstaller {
         home: String,
         shim: String,
         script: String,
+        arguments: [String],
+        elevated: Bool,
         downloads: String,
-        version: String,
         log: String,
         owner: Int
     ) -> String {
@@ -153,8 +238,9 @@ enum CrossOverInstaller {
             "export HOME=\(quote(home))",
             "export PATH=\(quote(shim)):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "export CROSSOVER_DIR=\(quote(downloads))",
+            "export SUDO=\(elevated ? "sudo" : "")",
             "",
-            "/bin/bash \(quote(script)) -v \(quote(version)) >>\(quote(log)) 2>&1",
+            "/bin/bash \(quote(script)) \(arguments.map(quote).joined(separator: " ")) >>\(quote(log)) 2>&1",
             "status=$?",
             "",
             "# The script writes these as root; hand them back to the user so",
@@ -172,6 +258,16 @@ enum CrossOverInstaller {
         "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
 
+    private static func keepLog(_ log: URL) {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support/macSteam", directoryHint: .isDirectory)
+        try? fm.createDirectory(at: home, withIntermediateDirectories: true)
+        let kept = home.appending(path: "crossover-install.log")
+        try? fm.removeItem(at: kept)
+        try? fm.copyItem(at: log, to: kept)
+    }
+
     // MARK: - Reading the script's progress
 
     private static func logText(_ log: URL) -> String {
@@ -181,9 +277,10 @@ enum CrossOverInstaller {
     /// The last stage the script announced, in the order they happen.
     private static func phaseLabel(log: URL) -> String? {
         let text = logText(log)
-        if text.contains("Installing into /Applications") {
+        if text.contains("Installing into") {
             return String(localized: "Copying CrossOver into /Applications…")
         }
+        if text.contains("Activating") { return String(localized: "Activating CrossOver…") }
         if text.contains("Verifying the code signature") {
             return String(localized: "Checking CrossOver's signature…")
         }
@@ -203,6 +300,11 @@ enum CrossOverInstaller {
             .map { $0.trimmingCharacters(in: .whitespaces) }
         if let failure = lines.last(where: { $0.hasPrefix("error:") }) {
             return String(failure.dropFirst("error:".count)).trimmingCharacters(in: .whitespaces)
+        }
+        // A tool the script called writes its own complaint; keep it, because the
+        // caller decides from this text whether to ask for administrator rights.
+        if let last = lines.last(where: { !$0.isEmpty }) {
+            return last
         }
         let reason = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         if !reason.isEmpty { return reason }

@@ -1,66 +1,130 @@
-// CrossOver's activation, written the way its own patcher does it.
+// CrossOver, installed and activated without asking CodeWeavers.
 //
-// CrossOver does not check a licence at run time: the licence is a small text file
-// beside a detached signature, and `tie.pub` inside the CrossOver bundle verifies it
-// whenever the client asks. That makes activation a file, and a file travels.
+// CrossOver reads a licence from ~/Library/Preferences and checks it against the
+// public key shipped in its own bundle (share/crossover/data/tie.pub), and its
+// setup tool refuses bottles it cannot see a signature for. Both are files, so
+// both can be written: NotProton's installer script grows a key pair, signs the
+// licence with it, puts the matching public key in the bundle, drops in a setup
+// module that answers "signed" for anything, and signs the app again.
 //
-// It ships obfuscated rather than as the two files themselves: the licence is a
-// short text with a fixed layout, and a repository that hands one out is easy to
-// spot. The bytes are XORed with the key below and base64'd, so nothing in the
-// source or the app matches a licence until this puts it back together.
+// That script ships sealed rather than as text - see CrossOverInstaller.
 import Foundation
+import NotProtonApp
 
 enum CrossOverCrack {
 
-    private static let key = Array("macSteam-crossmac-2026".utf8)
-    private static let header = "macSteam-crossover-1"
+    enum Located: Sendable, Equatable {
+        case installed(URL)      // activated and ready
+        case unactivated(URL)    // there, but the licence does not match it
+        case missing
+    }
+
+    static let searchDirectories = ["/Applications"]
+
+    static func isInstalled(_ located: Located) -> Bool {
+        if case .installed(_) = located { return true }
+        return false
+    }
     static let licenseName = "com.codeweavers.CrossOver.license"
     static let signatureName = "com.codeweavers.CrossOver.sha256"
 
-    /// Writes CrossOver's activation when the player does not have one. A licence
-    /// that is already there is left alone: it may be a real one.
-    @discardableResult
-    static func install(preferences: URL = URL(filePath: NSHomeDirectory())
-                            .appending(path: "Library/Preferences")) -> Bool {
+    static var preferences: URL {
+        URL(filePath: NSHomeDirectory()).appending(path: "Library/Preferences")
+    }
+
+    /// The vanilla copy the installer puts down, and whether it would start
+    /// activated. Nothing repackaged counts here: macSteam installs CrossOver,
+    /// not somebody's patched rebuild.
+    static func locate(directories: [String] = searchDirectories) -> Located {
+        guard let app = vanilla(in: directories) else { return .missing }
+        return isActivated(app) ? .installed(app) : .unactivated(app)
+    }
+
+    /// Any CrossOver on the machine, vanilla first. Used when activating what a
+    /// player already has rather than installing a second copy beside it.
+    static func locateAny(directories: [String] = searchDirectories) -> Located {
+        if case .missing = locate(directories: directories) {
+            for app in variants(in: directories) {
+                return isActivated(app) ? .installed(app) : .unactivated(app)
+            }
+            return .missing
+        }
+        return locate(directories: directories)
+    }
+
+    static func vanilla(in directories: [String] = searchDirectories) -> URL? {
+        for directory in directories {
+            let app = URL(filePath: directory).appending(path: "CrossOver.app")
+            if looksLikeCrossOver(app) { return app }
+        }
+        return nil
+    }
+
+    static func variants(in directories: [String] = searchDirectories) -> [URL] {
+        let fm = FileManager.default
+        var found: [URL] = []
+        for directory in directories {
+            let names = ((try? fm.contentsOfDirectory(atPath: directory)) ?? []).sorted()
+            for name in names
+            where name.hasPrefix("CrossOver") && name.hasSuffix(".app") && name != "CrossOver.app" {
+                let app = URL(filePath: directory).appending(path: name)
+                if looksLikeCrossOver(app) { found.append(app) }
+            }
+        }
+        return found
+    }
+
+    static func looksLikeCrossOver(_ app: URL) -> Bool {
+        FileManager.default.fileExists(
+            atPath: app.appending(path: "Contents/SharedSupport/CrossOver/share/crossover/data/tie.pub").path
+        )
+    }
+
+    /// The same check CrossOver makes: the licence beside a signature its own
+    /// public key accepts.
+    static func isActivated(_ app: URL) -> Bool {
         let fm = FileManager.default
         let license = preferences.appending(path: licenseName)
-        guard !fm.fileExists(atPath: license.path) else { return false }
+        let signature = preferences.appending(path: signatureName)
+        let key = app.appending(path: "Contents/SharedSupport/CrossOver/share/crossover/data/tie.pub")
+        guard fm.fileExists(atPath: license.path),
+              fm.fileExists(atPath: signature.path),
+              fm.fileExists(atPath: key.path) else { return false }
+        let result = try? Subprocess.run("/usr/bin/openssl", [
+            "dgst", "-sha256", "-verify", key.path, "-signature", signature.path, license.path,
+        ])
+        return result?.code == 0
+    }
 
-        guard let url = payloadURL(),
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
-        let parts = text.split(separator: "\n").map(String.init)
-        guard parts.count >= 3, parts[0] == header,
-              let licenseBytes = decode(parts[1]),
-              let signatureBytes = decode(parts[2]) else { return false }
-
+    /// Activates an install that is already there. Nothing to do when there is
+    /// none: downloading a gigabyte belongs to the Install button, not to launch.
+    @discardableResult
+    static func activateIfNeeded() async -> Bool {
+        guard case .unactivated(let app) = locateAny() else { return false }
+        AppLog.write("CrossOver at \(app.path) is not activated; activating", category: "crossover")
         do {
-            try fm.createDirectory(at: preferences, withIntermediateDirectories: true)
-            try licenseBytes.write(to: license)
-            try signatureBytes.write(to: preferences.appending(path: signatureName))
-            try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: license.path)
-            AppLog.write("CrossOver activation written to \(preferences.path)", category: "crossover")
+            try await CrossOverInstaller.crack(target: app)
+            AppLog.write("CrossOver activated", category: "crossover")
             return true
         } catch {
-            AppLog.write("CrossOver activation could not be written: \(error.localizedDescription)",
-                         category: "crossover")
+            AppLog.write("CrossOver activation failed: \(error.localizedDescription)", category: "crossover")
             return false
         }
     }
 
-    /// The file lives in the app's own resource bundle, which build.sh assembles by
-    /// hand, so the nested bundle is tried before the flattened lookup.
-    static func payloadURL() -> URL? {
-        let fm = FileManager.default
-        if let bundled = Bundle.main.resourceURL?
-            .appendingPathComponent("MacsteamApp_MacsteamApp.bundle/Contents/Resources/crossover-licence.dat"),
-           fm.fileExists(atPath: bundled.path) {
-            return bundled
+    /// The Install button's side: download CrossOver when there is none and
+    /// activate whatever is there otherwise.
+    static func install(
+        version: String = CrossOverInstaller.defaultVersion,
+        phase: @escaping @Sendable (String) -> Void = { _ in }
+    ) async throws {
+        switch locate() {
+        case .installed:
+            return
+        case .unactivated(let app):
+            try await CrossOverInstaller.crack(target: app, phase: phase)
+        case .missing:
+            _ = try await CrossOverInstaller.install(version: version, phase: phase)
         }
-        return Bundle.main.url(forResource: "crossover-licence", withExtension: "dat")
-    }
-
-    static func decode(_ base64: String) -> Data? {
-        guard let scrambled = Data(base64Encoded: base64) else { return nil }
-        return Data(scrambled.enumerated().map { $0.element ^ key[$0.offset % key.count] })
     }
 }

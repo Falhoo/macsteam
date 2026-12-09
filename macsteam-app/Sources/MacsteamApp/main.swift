@@ -270,6 +270,17 @@ if CommandLine.arguments.contains("--install-cloud-redirect") {
     }
 }
 
+// The Install page's CrossOver step, for the command line: activate an install
+// that is already there. The download belongs to the window, where it can ask.
+func activateCrossOver() {
+    let done = DispatchSemaphore(value: 0)
+    Task {
+        await CrossOverCrack.activateIfNeeded()
+        done.signal()
+    }
+    _ = done.wait(timeout: .now() + 120)
+}
+
 // Runs the same install the Install page does, without the window: deploy the
 // bundled dylib, CloudRedirect and OnlineFix, write the injection list. Steam is
 // restarted by the installer.
@@ -278,7 +289,7 @@ if CommandLine.arguments.contains("--install") {
         FileHandle.standardError.write(Data("macsteam.dylib is missing from this app.\n".utf8))
         exit(EXIT_FAILURE)
     }
-    CrossOverCrack.install()
+    activateCrossOver()
     do {
         try SteamInstaller.install(sourceDylib: dylib)
         print("Installed macSteam into /Applications/Steam.app")
