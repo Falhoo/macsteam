@@ -5,6 +5,21 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.19</title>
+      <pubDate>Wed, 09 Dec 2026 08:00:45 GMT</pubDate>
+      <sparkle:version>0.8.19</sparkle:version>
+      <sparkle:shortVersionString>0.8.19</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">Photon games get another try, and PlayFab is reported properly.
+
+- If Photon answers that its app is full, the game moves to the other of the two apps OnlineFix hosts; if a server will not host the app id, or wants a different login, the game goes back to its own Photon app instead. The install test does this by itself and launches again.
+- PlayFab games are now recognised: macSteam reads which sign-in the game&#x27;s own library offers and what PlayFab said last time, and says whether anything needs doing. A game whose only sign-in is Steam&#x27;s ticket is called out before you wonder why online is empty.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.19/macSteam-0.8.19.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="rIZRyB3BIRSAbrSPd11YRcMKYaCVxIkpKn/xvSSi6caE7ZVfcldZI3u1+65v8pumTm9GxfWbW9EJHYzj0IFXBA=="
+                 length="82274196" />
+    </item>
+    <item>
       <title>Version 0.8.18</title>
       <pubDate>Wed, 09 Dec 2026 07:20:51 GMT</pubDate>
       <sparkle:version>0.8.18</sparkle:version>
