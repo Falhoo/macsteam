@@ -37,6 +37,131 @@ enum SteamInstaller {
         return .notInstalled
     }
 
+    /// Steam replaces its own bundle when it updates the client, and the replacement
+    /// carries neither macSteam's dylib nor the injection list: the app looks installed
+    /// but nothing is loaded, and every game runs without the fixes. A version file left
+    /// behind by an earlier install is the evidence that this bundle used to carry us,
+    /// so the install is put back without asking.
+    @discardableResult
+    static func repairIfReplaced() -> Bool {
+        guard deployedDylibVersion() != nil else { return false }
+        // Missing file, or present but no longer named in the injection list. Asking
+        // status() would also stop at .foreign, which is what a bundle whose plist
+        // still names a dylib that is gone looks like.
+        let present = FileManager.default.fileExists(atPath: Paths.steamAppInjectedDylib.path)
+        guard !present || !insertedLibraries().contains(Paths.steamAppInjectedDylib.path) else { return false }
+        guard let dylib = Bundle.main.url(forResource: "macsteam", withExtension: "dylib") else { return false }
+        do {
+            // NotProton's dylib goes back first, so the injection list written by the
+            // install below can name it again instead of dropping it as missing.
+            restoreNotProtonDylib()
+            try install(sourceDylib: dylib)
+            AppLog.write("Steam was replaced by an update; macSteam is injected again.", category: "install")
+            return true
+        } catch {
+            AppLog.write("Steam was replaced by an update and the repair failed: \(error.localizedDescription)", category: "install")
+            return false
+        }
+    }
+
+    /// Puts NotProton's dylib back after Steam replaced its bundle. The copy comes
+    /// from the payload the app ships, which is also what NotProton's build record
+    /// describes, so its own checks stay satisfied.
+    private static func restoreNotProtonDylib() {
+        let fm = FileManager.default
+        let destination = Paths.steamApp.appendingPathComponent("Contents/MacOS/notproton.dylib")
+        guard !fm.fileExists(atPath: destination.path) else { return }
+        guard let source = Bundle.main.url(forResource: "payload/notproton", withExtension: "dylib")
+                ?? notProtonPayloadDylib() else { return }
+        try? fm.removeItem(at: destination)
+        guard (try? fm.copyItem(at: source, to: destination)) != nil else { return }
+        _ = Subprocess.run("/usr/bin/codesign", ["-f", "-s", "-", destination.path])
+    }
+
+    private static func notProtonPayloadDylib() -> URL? {
+        guard let bundle = Bundle.main.url(forResource: "NotProtonApp_NotProtonApp", withExtension: "bundle") else {
+            return nil
+        }
+        let candidate = bundle.appendingPathComponent("Contents/Resources/payload/notproton.dylib")
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+    }
+
+
+    /// The install again, as root. Only the steps that write into Steam.app are
+    /// repeated here; the parts that write to the player's own folders already work.
+    private static func installElevated(sourceDylib: URL) throws {
+        let fm = FileManager.default
+        Subprocess.killSteam()
+
+        let notproton = notProtonPayloadDylib()
+        let cloud = Paths.steamAppCloudRedirectDylib
+        let cloudSource = Bundle.main.url(forResource: "cloud_redirect", withExtension: "dylib")
+        let onlinefixSource = bundledOnlineFixDylib()
+
+        restoreNotProtonDylib()
+        if let cloudSource, !fm.fileExists(atPath: cloud.path) {
+            try? fm.copyItem(at: cloudSource, to: cloud)
+        }
+
+        // Paths are written into the script rather than passed to it: "do shell script
+        // ... with administrator privileges" re-quotes its command, and quoted
+        // arguments do not survive that.
+        let mac = sourceDylib.path
+        var copies = ["cp -f \"\(mac)\" /Applications/Steam.app/Contents/MacOS/macsteam.dylib"]
+        if let cloudSource { copies.append("cp -f \"\(cloudSource.path)\" /Applications/Steam.app/Contents/MacOS/cloud_redirect.dylib") }
+        if let onlinefixSource { copies.append("cp -f \"\(onlinefixSource.path)\" /Applications/Steam.app/Contents/MacOS/onlinefix.dylib") }
+        if let notproton { copies.append("cp -f \"\(notproton.path)\" /Applications/Steam.app/Contents/MacOS/notproton.dylib") }
+        copies.append("for f in /Applications/Steam.app/Contents/MacOS/*.dylib; do /usr/bin/codesign -f -s - \"$f\"; done")
+
+        let plist = Paths.steamAppInfoPlist.path
+        let insert = (copyOrder(cloud: cloudSource != nil, onlinefix: onlinefixSource != nil,
+                                notproton: notproton != nil)).joined(separator: ":")
+        var plistLines: [String] = []
+        for (key, value) in [("DYLD_INSERT_LIBRARIES", insert),
+                              ("ONLINEFIX_SIG", Paths.onlineFixRuntimeDir.path),
+                              ("ONLINEFIX_CONFIG", Paths.onlineFixRoutingFile.path),
+                              ("ONLINEFIX_LOG", Paths.onlineFixLogFile.path)] {
+            plistLines.append("/usr/libexec/PlistBuddy -c 'Delete :LSEnvironment:\(key)' \"\(plist)\" >/dev/null 2>&1 || true")
+            plistLines.append("/usr/libexec/PlistBuddy -c 'Add :LSEnvironment:\(key) string \(value)' \"\(plist)\"")
+        }
+        plistLines.append("/usr/bin/codesign -f -s - \"/Applications/Steam.app/Contents/MacOS/steam_osx\"")
+        plistLines.append("/usr/bin/codesign -f -s - \"/Applications/Steam.app\"")
+
+        let script = (["#!/bin/sh", "set -e"] + copies + plistLines).joined(separator: "\n") + "\n"
+        let file = FileManager.default.temporaryDirectory.appending(path: "macsteam-install-\(UUID().uuidString).sh")
+        try script.write(to: file, atomically: true, encoding: .utf8)
+        try? Paths.ensureDir(Paths.configDir)
+        try? script.write(to: Paths.configDir.appendingPathComponent("install.sh"), atomically: true, encoding: .utf8)
+        defer { try? fm.removeItem(at: file) }
+
+        let command = "do shell script \"sh \(file.path)\" with administrator privileges"
+        AppLog.write("elevated command: \(command)", category: "install")
+        let result = Subprocess.run("/usr/bin/osascript", [
+            "-e", "do shell script \"sh \(file.path)\" with administrator privileges",
+        ])
+        if result.code != 0 {
+            throw StepFailure(step: "Install as administrator", detail: result.stderr)
+        }
+
+        if let version = bundledDylibVersion() {
+            try? Paths.ensureDir(Paths.configDir)
+            try? version.write(to: Paths.configDir.appendingPathComponent("dylib.version"),
+                               atomically: true, encoding: .utf8)
+        }
+        try? writeUpdateBlock()
+        registerBundle()
+    }
+
+    private static func copyOrder(cloud: Bool, onlinefix: Bool, notproton: Bool) -> [String] {
+        // The insertion list in the order the dylibs have to load: macSteam first,
+        // CloudRedirect's runtime next, NotProton's dylib last.
+        var order = ["/Applications/Steam.app/Contents/MacOS/macsteam.dylib"]
+        if cloud { order.append("/Applications/Steam.app/Contents/MacOS/cloud_redirect.dylib") }
+        if onlinefix { order.append("/Applications/Steam.app/Contents/MacOS/onlinefix.dylib") }
+        if notproton { order.append("/Applications/Steam.app/Contents/MacOS/notproton.dylib") }
+        return order
+    }
+
     static func bundledDylibVersion() -> String? {
         guard let url = Bundle.main.url(forResource: "macsteam.dylib", withExtension: "version") else {
             return nil
@@ -65,9 +190,21 @@ enum SteamInstaller {
         guard fm.fileExists(atPath: sourceDylib.path) else {
             throw StepFailure(step: "Locate payload", detail: "Bundled macsteam.dylib is missing.")
         }
-        try ensureModifiable()
+        // App Management permission follows the app's signature, so a freshly built
+        // macSteam loses it and cannot write the bundle at all. Root is not subject to
+        // that check, so the same copies, plist writes and signatures run through an
+        // authorised shell instead of the install failing outright.
+        do {
+            try ensureModifiable()
+        } catch is PermissionDenied {
+            try installElevated(sourceDylib: sourceDylib)
+            return
+        }
 
         Subprocess.killSteam()
+        // A Steam update removes NotProton's dylib along with everything else; it
+        // belongs in the injection list this install writes, so put it back first.
+        restoreNotProtonDylib()
 
         do {
             if fm.fileExists(atPath: Paths.steamAppInjectedDylib.path) {
@@ -150,8 +287,13 @@ enum SteamInstaller {
         // onlinefix.dylib is deliberately not injected: its hook on Steam's launch
         // path did not survive alongside the other dylibs, so OnlineFix routing
         // lives inside macsteam.dylib again.
+        // NotProton's dylib is named outright as well: after a Steam update it came
+        // back to the bundle but was not in the list any more, and "keep what the list
+        // already has" cannot reintroduce it.
+        let notproton = Paths.steamApp.appendingPathComponent("Contents/MacOS/notproton.dylib")
         let ours = [Paths.steamAppInjectedDylib,
-                    Paths.steamAppCloudRedirectDylib]
+                    Paths.steamAppCloudRedirectDylib,
+                    notproton]
             .map(\.path)
             .filter { FileManager.default.fileExists(atPath: $0) }
         let existing = insertedLibraries().filter {

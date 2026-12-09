@@ -18,6 +18,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HubcapStoreBridge.registerExecutable()
         updaterManager.start()
         NotProtonEmbed.start()
+        // A Steam client update installs a fresh bundle with neither macSteam's dylib
+        // nor the injection list, so the app looks installed while nothing is loaded
+        // and every game starts without the fixes. Put the install back before the
+        // window appears; Steam is only restarted if it was closed already.
+        Task {
+            if !SteamInstaller.repairIfReplaced(),
+               case .notInstalled = SteamInstaller.status(),
+               SteamInstaller.deployedDylibVersion() != nil {
+                // Steam replaced itself and macOS would not let us write. The alert
+                // names the switch that unblocks it.
+                presentAppManagementAlert()
+            }
+        }
         // Steam keeps its own generated copy of NotProton's runner. An older tool
         // splits a game path with spaces, so repair it on every start.
         _ = CompatibilityRunner.ensure()
