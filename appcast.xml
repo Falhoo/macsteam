@@ -5,6 +5,45 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.22</title>
+      <pubDate>Thu, 10 Dec 2026 15:34:32 GMT</pubDate>
+      <sparkle:version>0.8.22</sparkle:version>
+      <sparkle:shortVersionString>0.8.22</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">The scanner read the wrong thing. MECCHA CHAMELEON installed, launched, and did nothing,
+and the report blamed &quot;a Visual C++ or .NET runtime is missing&quot;.
+
+**Why it said that.** NotProton prints the whole environment it gives a game, and that line
+lists Wine&#x27;s VC++ overrides (`WINEDLLOVERRIDES=concrt140=n,b;msvcp140=n,b;…`). The test
+matched `msvcp140` anywhere in the logs, found it in that dump, and produced a diagnosis
+that fits nothing and repairs nothing. A runtime library now only counts on a line that says
+it could not be loaded.
+
+**What it checks instead.** The one thing about a launch that needs no log is whether Wine
+was told to take the package&#x27;s DLLs from the game folder — the app&#x27;s launch options. A fix
+installed with no line naming its DLLs is reported as *&quot;the fix is installed but Wine never
+loaded it&quot;*, and that is repairable: the options are written, and the write waits for Steam.
+Steam keeps the copy it is using in memory and writes it back when it quits, so its own UI
+is asked first and, when that refuses, the client is closed around the write and started
+again. Every launch test does this before starting a game, so a test launch cannot be
+unpatched — which is what made the difference for a package whose chain never started.
+
+**Photon is only mentioned when the game speaks Photon.** The reachability ping and the menu
+walk used to run for every game, so every report carried &quot;Photon answers (nameserver …ms)&quot;
+and a Steam-networking game was told its Photon client had been asked. Both now sit behind
+the Photon evidence, and a correct run reads:
+
+    The game opened after 26 seconds. Spacewar (480) confirmed: Steam started the game as
+    AppID 480 and OnlineFix&#x27;s networking loaded.
+
+Verified on MECCHA CHAMELEON (4704690): launch options written, game opens patched, and the
+report says only what happened. R.E.P.O. and PICO PARK 2 unchanged, 334 tests pass.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.22/macSteam-0.8.22.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="KvjzTVv/gPnPQ6AGSFdynMvTxTRIEJHEDmDlJGGvNDKH2PFtkbUhvbCZfCJx7OxJ/dapiftxPgkxYBf7DpQ9Bg=="
+                 length="82216782" />
+    </item>
+    <item>
       <title>Version 0.8.21</title>
       <pubDate>Wed, 09 Dec 2026 11:34:25 GMT</pubDate>
       <sparkle:version>0.8.21</sparkle:version>
