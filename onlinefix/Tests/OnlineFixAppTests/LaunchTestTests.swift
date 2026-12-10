@@ -33,6 +33,28 @@ struct LaunchTestTests {
         #expect(LaunchTest.classify("") == .none)
     }
 
+    /// The runner prints the whole environment it gives the game, and that line names
+    /// Wine's VC++ runtime overrides. Reading it as a missing runtime claimed every
+    /// game needs one; the line is about the overrides, not about a failed load.
+    @Test
+    func theEnvironmentDumpIsNotAMissingRuntime() {
+        let dump = "WINEDLLOVERRIDES=concrt140=n,b;msvcp140=n,b;msvcp140_1=n,b;"
+            + "vcruntime140=n,b;vcruntime140_1=n,b;steamclient=n;steamclient64=n;lsteamclient=b"
+        #expect(LaunchTest.classify(dump) == .none)
+        #expect(!LaunchTest.namesAMissingRuntime(dump))
+        #expect(LaunchTest.namesAMissingRuntime(
+            "err:module:import_dll Library msvcp140.dll not found"))
+        #expect(LaunchTest.namesAMissingRuntime("exit code 0xc0000135"))
+    }
+
+    /// A game whose fix never loaded is worth repairing: the fix is whole and Wine was
+    /// never told to take its DLLs from the game folder.
+    @Test
+    func aFixThatWasNeverLoadedIsRepairable() {
+        #expect(LaunchTest.Issue.fixNotLoaded.repairable)
+        #expect(LaunchTest.Issue.fixNotLoaded.title.contains("Wine"))
+    }
+
     @Test
     func aStableWindowIsReportedAsOpened() {
         let result = LaunchTest.Result(

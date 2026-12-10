@@ -113,7 +113,7 @@ enum FixService {
                                           progress: progress)
         outcome.launchTest = result
         if result.outcome == .failed, result.issue.repairable {
-            let repair = LaunchTestRepair.apply(result, appID: appID, name: name, progress: progress)
+            let repair = await LaunchTestRepair.apply(result, appID: appID, name: name, progress: progress)
             outcome.testRepairs = repair.actions
             if repair.changed {
                 outcome.testNote = repair.notes.joined(separator: " ")
@@ -691,6 +691,94 @@ enum FixService {
         guard let folder = Store.gameFolder(for: appID, name: name),
               let recipe = FixPack.read(in: folder) else { return }
         prepareLaunchOverrides(recipe: recipe, folder: folder)
+    }
+
+    /// The DLL names this fix needs Wine to take from the game folder, and which of
+    /// them the app's launch options do not carry yet.
+    ///
+    /// This is the one thing about a launch that can be checked without reading a log:
+    /// either Wine was told to prefer the package's `winmm.dll` and friends or it was
+    /// not, and when it was not, nothing the package brought could have run.
+    static func missingLaunchOverrides(appID: Int, name: String) -> [String] {
+        guard let folder = Store.gameFolder(for: appID, name: name),
+              let recipe = FixPack.read(in: folder) else { return [] }
+        let assignments = launchAssignments(recipe: recipe, folder: folder)
+        guard !assignments.isEmpty else { return [] }
+        return LaunchOptionsStore.has(appID: appID, assignments: assignments) ? [] : assignments
+    }
+
+    /// Writes the fix's DLL names into the launch options and says whether they
+    /// landed. The repair for a game Wine ran unpatched goes through here.
+    @discardableResult
+    static func applyLaunchOverrides(appID: Int, name: String) -> Bool {
+        guard let folder = Store.gameFolder(for: appID, name: name),
+              let recipe = FixPack.read(in: folder) else { return false }
+        prepareLaunchOverrides(recipe: recipe, folder: folder)
+        return missingLaunchOverrides(appID: appID, name: name).isEmpty
+    }
+
+    /// The same, but it waits: Steam's own copy is asked directly and the client is
+    /// restarted around the write when the live copy refuses it, so a launch that
+    /// follows this call knows Wine was told. Called before a game is started, where
+    /// the few seconds of a Steam restart cost nothing and an unpatched launch costs
+    /// the fix.
+    ///
+    /// Steam keeps the launch options it is using in memory and writes that copy back
+    /// when it quits, so a change to `localconfig.vdf` under a running client is lost
+    /// the moment Steam exits. That is why the client is closed around the write
+    /// rather than written under.
+    @discardableResult
+    static func ensureLaunchOverrides(appID: Int, name: String) async -> Bool {
+        guard let folder = Store.gameFolder(for: appID, name: name),
+              let recipe = FixPack.read(in: folder) else { return true }
+        let assignments = launchAssignments(recipe: recipe, folder: folder)
+        guard !assignments.isEmpty else { return true }
+        if !steamIsRunning {
+            return LaunchOptionsStore.apply(appID: appID, assignments: assignments)
+        }
+        if let ensure = OnlineFixLaunchBridge.ensurer, await ensure(appID, assignments) {
+            return true
+        }
+        // No host app, or its UI would not take the change: do it the slow way.
+        return await withSteamClosed {
+            LaunchOptionsStore.apply(appID: appID, assignments: assignments)
+        }
+    }
+
+    /// Runs `work` with Steam shut down, then starts it again. A game already running
+    /// is left alone — its prefix belongs to that game — and the call answers false so
+    /// the caller can say the change is still pending.
+    private static func withSteamClosed(_ work: () -> Bool) async -> Bool {
+        guard !aGameIsRunning else {
+            _ = work()
+            return false
+        }
+        Shell.run("/usr/bin/open", ["steam://exit"])
+        if !(await waitFor(seconds: 25, until: { !steamIsRunning })) {
+            Shell.run("/usr/bin/pkill", ["-x", "steam_osx"])
+            _ = await waitFor(seconds: 10, until: { !steamIsRunning })
+        }
+        let written = work()
+        Steam.open(Paths.steamApp)
+        _ = await waitFor(seconds: 90, until: { steamIsRunning })
+        return written
+    }
+
+    private static var steamIsRunning: Bool {
+        Shell.run("/usr/bin/pgrep", ["-x", "steam_osx"]).code == 0
+    }
+
+    private static var aGameIsRunning: Bool {
+        Shell.run("/usr/bin/pgrep", ["-f", "steamapps/common/"]).code == 0
+    }
+
+    private static func waitFor(seconds: TimeInterval, until ready: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if ready() { return true }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return ready()
     }
 
     /// What this game and this package need, without writing anything.

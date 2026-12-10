@@ -91,6 +91,40 @@ lobby joined / room 2100ms peer=Connected state=Joined inRoom=True
 ok ConnectedToMasterServer room=ok room=made
 ```
 
+## The scanner: what it reads, and what it repairs
+
+Three rules, learned the hard way:
+
+**1. A log line is not evidence unless it is about the failure.** The runner prints the
+whole environment it gives a game, and that line names Wine's VC++ overrides
+(`WINEDLLOVERRIDES=concrt140=n,b;msvcp140=n,b;…`). Matching `msvcp140` anywhere in the
+logs said "a Visual C++ or .NET runtime is missing" for every game whose log was read — a
+diagnosis that fits nothing and repairs nothing (MECCHA CHAMELEON). A library name now only
+counts on a line that says it could not be loaded, and `WINEDLLOVERRIDES=` is skipped.
+
+**2. The one thing that can be checked without a log is whether Wine was told.** The fix's
+DLLs exist to the game only when the app's launch options name them, so the launch test
+reads those options: a fix installed and no line naming its DLLs is
+`LaunchTest.Issue.fixNotLoaded` — "the fix is installed but Wine never loaded it" — and that
+is repairable. The repair writes the options, and it *waits*: Steam keeps the copy it is
+using in memory and writes it back on quit, so `FixService.ensureLaunchOverrides` asks
+Steam's own UI first and, when that refuses, closes Steam around the write and starts it
+again. `LaunchTest.run` calls it before starting anything, so a test launch cannot be
+unpatched.
+
+**3. Photon is only spoken about when the game speaks Photon.** The reachability ping and
+the menu walk used to run for every game, so every report carried "Photon answers
+(nameserver …ms)". Both are now behind `PhotonFix.isPhotonGame`, and the summary no longer
+tells a Steam-networking game that "the game's own Photon client was asked".
+
+The report for a game that starts correctly and is patched reads, in full:
+
+```
+The game opened after 26 seconds. Spacewar (480) confirmed: Steam started the game as
+AppID 480 and OnlineFix's networking loaded. Live online play is not confirmed by this
+test, so check one before inviting a friend.
+```
+
 ## The Photon problem, precisely
 
 Photon runs on a per game application registered with Exit Games, and that application

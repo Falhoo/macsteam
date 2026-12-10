@@ -11,7 +11,7 @@ enum LaunchTestRepair {
     }
 
     static func apply(_ result: LaunchTest.Result, appID: Int, name: String,
-                      progress: @escaping @Sendable (String) -> Void = { _ in }) -> Report {
+                      progress: @escaping @Sendable (String) -> Void = { _ in }) async -> Report {
         guard result.issue.repairable else { return Report() }
         guard let folder = Store.gameFolder(for: appID, name: name),
               var recipe = FixPack.read(in: folder) else { return Report() }
@@ -47,6 +47,23 @@ enum LaunchTestRepair {
         case .drmStub:
             applyStub(folder: folder, scan: scan, appID: appID, recipe: &recipe,
                       report: &report, progress: progress)
+        case .fixNotLoaded:
+            // The install is whole and Wine was never told to take the package's DLLs
+            // from the game folder, so the chain could not start. Writing the names
+            // again is the repair; the audit afterwards puts anything else the game
+            // lost back in the same pass, and the caller tests the launch again.
+            progress("Telling Wine to load the fix's DLLs…")
+            let assignments = FixService.missingLaunchOverrides(appID: appID, name: name)
+            report.notes.append("The fix's DLLs were not loaded: "
+                + assignments.joined(separator: ", ") + ".")
+            if await FixService.ensureLaunchOverrides(appID: appID, name: name) {
+                report.changed = true
+                report.actions.append("Launch options: \(assignments.count) DLL name(s)")
+                report.notes.append("The launch options now name them.")
+            } else {
+                report.notes.append("Steam would not take the launch options yet; "
+                    + "they are written when it next starts.")
+            }
         case .crashHandler:
             applyCrashHandlers(scan: scan, appID: appID, folder: folder,
                                recipe: &recipe, report: &report)

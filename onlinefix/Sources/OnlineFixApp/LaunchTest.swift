@@ -33,6 +33,9 @@ enum LaunchTest {
     enum Issue: String, Codable, Sendable {
         case drmStub, crashHandler, overlay, dllList, onlineFixInterface
         case missingDLL, missingRuntime, wrongBitness, gameCrash, online, none
+        /// The fix is installed, the game ran, and Wine was never told to load the
+        /// fix's own DLLs — so nothing the package brought did anything.
+        case fixNotLoaded
 
         var title: String {
             switch self {
@@ -46,6 +49,7 @@ enum LaunchTest {
             case .wrongBitness: return "The fix DLL does not match the game's architecture"
             case .gameCrash: return "The game crashed in its own code"
             case .online: return "OnlineFix loaded but the online service refused"
+            case .fixNotLoaded: return "The fix is installed but Wine never loaded it"
             case .none: return "No failure was identified"
             }
         }
@@ -59,6 +63,7 @@ enum LaunchTest {
                 // a reason a different app or server answers; the repair pass decides,
                 // and leaves the install alone when nothing applies.
                 return true
+            case .fixNotLoaded: return true
             default: return false
             }
         }
@@ -91,9 +96,7 @@ enum LaunchTest {
             if startsAsSpacewar && matchmaking {
                 return "Spacewar (480) confirmed: Steam started the game as AppID 480 and "
                     + "OnlineFix's networking loaded. Live online play is not confirmed by "
-                    + "this test. The game's own Photon client was asked, so the auth it "
-                    + "wrote is the one this game's app takes — but a lobby join is not "
-                    + "the same thing as authenticating, so check one before inviting a friend."
+                    + "this test, so check one before inviting a friend."
             }
             if let photonFailure { return "Photon reported: \(photonFailure)." }
             if matchmaking {
@@ -224,8 +227,12 @@ enum LaunchTest {
         // A Monogame that speaks Photon can be asked to connect for us, which beats
         // walking menus nobody can see.
         let folder = Store.gameFolder(for: appID, name: name)
+        // Whether this game speaks Photon at all decides what the test is allowed to
+        // ask: a Steam-networking game has no Photon client to query, no Photon menu
+        // to find, and no reason to be told anything about Photon's servers.
+        let speaksPhoton = folder.map { PhotonFix.isPhotonGame(in: $0) } ?? false
         var drove = false
-        if let folder, Autopilot.canDrive(photonGame: PhotonFix.isPhotonGame(in: folder),
+        if let folder, Autopilot.canDrive(photonGame: speaksPhoton,
                               managed: !PhotonFix.managedFolders(in: folder).isEmpty,
                               nativeMacBuild: GameBuildInUse.resolve(appID: appID, folder: folder)
                                 == .mac) {
@@ -237,6 +244,13 @@ enum LaunchTest {
         }
 
         progress("Starting Steam…")
+        // Wine only loads the package's `winmm.dll` and friends when the app's launch
+        // options name them, and a game started without that line runs unpatched —
+        // which reads as a fix that did nothing. Waiting here also covers the case
+        // where Steam had to be restarted to take the change.
+        if !(await FixService.ensureLaunchOverrides(appID: appID, name: name)) {
+            progress("Steam would not keep the fix's DLL names…")
+        }
         // LaunchServices opens the patched /Applications/Steam.app, which carries
         // DYLD_INSERT_LIBRARIES in its Info.plist. Running Steam.AppBundle's
         // steam_osx directly starts an unpatched second client with no licences.
@@ -330,7 +344,7 @@ enum LaunchTest {
         }
         // Nothing from the autopilot: fall back to pressing the game's menus, which is
         // a guess at where the button is but still better than silence.
-        if answer == nil, !attemptSeen() {
+        if answer == nil, !attemptSeen(), speaksPhoton {
             _ = await MenuDriver.attemptOnline(appID: appID, window: window,
                                                cancel: cancel, progress: progress,
                                                attemptSeen: attemptSeen)
@@ -339,7 +353,7 @@ enum LaunchTest {
         // A game that opened but never said anything to Photon leaves one question:
         // can this Mac reach Photon at all? Answering it here saves the player from
         // being told to "check the auth type" when the machine is offline.
-        if answer == nil, !attemptSeen() {
+        if answer == nil, !attemptSeen(), speaksPhoton {
             let pings = PhotonProbe.ping()
             progress(PhotonProbe.summary(pings))
         }
@@ -384,6 +398,15 @@ enum LaunchTest {
         var online = onlineEvidence(appID: appID, start: start, text: logs.text)
         online.autopilot = answer?.summary
         online.autopilotCause = answer?.refusal
+        // The fix's DLLs only exist to the game when Wine is told to prefer them, and
+        // that answer lives in the app's launch options. A game with a fix installed
+        // and no such line started with none of the package's DLLs loaded: it may have
+        // opened a window, and it cannot have been patched. Nothing else in the log
+        // says so, so it is read from the options themselves.
+        let unloaded = FixService.missingLaunchOverrides(appID: appID, name: name)
+        if !unloaded.isEmpty, issue == .none || issue == .missingRuntime {
+            issue = .fixNotLoaded
+        }
         let final = outcome
         var detail = issue.title
         if issue == .missingDLL,
@@ -405,7 +428,7 @@ enum LaunchTest {
         if lower.contains("failed to get onlinefix interface") { return .onlineFixInterface }
         if lower.contains("application load error") { return .drmStub }
         if lower.contains("0xc000007b") || lower.contains("wrong architecture") { return .wrongBitness }
-        if lower.contains("0xc0000135") || lower.contains("msvcp140") || lower.contains("vcruntime140") { return .missingRuntime }
+        if namesAMissingRuntime(text) { return .missingRuntime }
         if sawCrashHandler || lower.contains("unitycrashhandler") { return .crashHandler }
         if lower.contains("error code: 126") || lower.contains("error 126")
             || (lower.contains("failed to load") && lower.contains("steamoverlay")) { return .overlay }
@@ -414,6 +437,29 @@ enum LaunchTest {
         if lower.contains("failed to connect to photon") || (lower.contains("photon") && lower.contains("returncode")) { return .online }
         if lower.contains("unhandled exception") || lower.contains("err:seh:") { return .gameCrash }
         return .none
+    }
+
+    /// Whether the logs say a runtime is missing, rather than merely name one.
+    ///
+    /// The runner prints the whole environment it is about to give the game, and
+    /// that line lists Wine's VC++ runtime overrides (`concrt140=n,b;msvcp140=n,b;…`).
+    /// Reading the log as one blob found `msvcp140` in it and reported "a Visual C++
+    /// or .NET runtime is missing" for a game that had simply closed — a diagnosis
+    /// that fits nothing and repairs nothing. So a library name only counts where the
+    /// line is about loading it, and the environment dump is skipped outright.
+    static func namesAMissingRuntime(_ text: String) -> Bool {
+        let libraries = ["msvcp140", "vcruntime140", "vcruntime140_1", "concrt140",
+                         "msvcp140_atomic_wait", "vcruntime140_threads"]
+        let loading = ["not found", "cannot find", "could not be found", "failed to load",
+                       "import_dll", "err:module", "missing", "no such file"]
+        for line in text.split(separator: "\n") {
+            let lower = line.lowercased()
+            if lower.contains("0xc0000135") { return true }
+            if lower.hasPrefix("winedlloverrides=") { continue }
+            guard libraries.contains(where: { lower.contains($0) }) else { continue }
+            if loading.contains(where: { lower.contains($0) }) { return true }
+        }
+        return false
     }
 
     private static func onlineEvidence(appID: Int, start: Date, text: String) -> OnlineEvidence {
