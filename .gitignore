@@ -24,3 +24,4 @@ onlinefix/.build/
 !onlinefix/vendor/onlinefix.dylib
 dist/
 vendor/cloudredirect/build-macos/
+*.dmg
