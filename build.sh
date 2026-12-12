@@ -1,7 +1,8 @@
 #!/bin/bash
-# Builds ONE app that contains macSteam and the newest NotProton there is.
+# Builds ONE app that contains macSteam and the NotProton that goes with it.
 #
-#   ./build.sh                          (uses the newest NotProton it can find on this Mac)
+#   ./build.sh                          (the pinned, tested NotProton; components shipped in the tree)
+#   ./build.sh --notproton-latest       (the newest NotProton release: source and components together)
 #   ./build.sh --notproton-app PATH     (PATH = a NotProton .app, or the NotProton.zip you downloaded)
 #
 # Result: dist/macSteam.app
@@ -10,11 +11,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-# NotProton ships the Wine loader, the Steam bridge and the per-Steam-build detours, so a
-# newer NotProton is also newer Steam support. "auto" asks GitHub for the newest release and
-# falls back to the pinned one when there is no network.
-NP_TAG="auto"
-NP_FALLBACK_TAG="v1.3.1"
+# NotProton ships the Wine loader, the Steam bridge, the signature database for each Steam
+# client build and the ntdll detours for each CrossOver build, so it and macSteam have to
+# agree. The pair is pinned: the version in Resources/payload-version is both the source the
+# UI integration is patched onto and the components that ship. --notproton-latest takes a
+# newer release of both at once, never one without the other.
+NP_TAG=""
 NP_REPO="https://github.com/NotProtonNot/NotProton.git"
 PATCH_DIR="$ROOT/patches"
 NP_DIR="$ROOT/notproton"
@@ -22,9 +24,11 @@ APP_FILE="macSteam.app"
 DIST="$ROOT/dist"
 
 NP_SOURCE_APP=""
+NP_USE_LATEST=0
 BUILD_PAYLOAD_FROM_SOURCE=0
 while [ $# -gt 0 ]; do
     case "$1" in
+        --notproton-latest) NP_USE_LATEST=1; shift ;;
         --notproton-app) NP_SOURCE_APP="${2:-}"; shift 2 ;;
         --payload-from-source) BUILD_PAYLOAD_FROM_SOURCE=1; shift ;;
         -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
@@ -60,15 +64,27 @@ newest_tag() {
         | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1
 }
 
+fetch_release_zip() {  # fetch_release_zip TAG DEST
+    curl -fL --max-time 900 -o "$2" \
+        "https://github.com/NotProtonNot/NotProton/releases/download/$1/NotProton.zip" 2>/dev/null
+}
+
 ver_gt() {  # ver_gt A B -> true when A is a newer version than B
     [ "$1" = "$2" ] && return 1
     [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
 }
 
 # ---------------------------------------------------------------- 2. NotProton source
-if [ "$NP_TAG" = "auto" ]; then
+PAYLOAD_DEST="$NP_DIR/app/Sources/NotProtonApp/Resources/payload"
+PAYLOAD_VERSION_FILE="$NP_DIR/payload-version"
+BUNDLED_NP_VERSION="$(tr -d ' \n' < "$PAYLOAD_VERSION_FILE" 2>/dev/null | sed 's/^v//' || true)"
+[ -n "$BUNDLED_NP_VERSION" ] || die "$PAYLOAD_VERSION_FILE is missing; it records which NotProton the components in the tree are."
+if [ "$NP_USE_LATEST" -eq 1 ]; then
     NP_TAG="$(newest_tag || true)"
-    [ -n "$NP_TAG" ] || NP_TAG="$NP_FALLBACK_TAG"
+    [ -n "$NP_TAG" ] || NP_TAG="v$BUNDLED_NP_VERSION"
+    echo "Newest NotProton on GitHub: ${NP_TAG#v} (bundled: $BUNDLED_NP_VERSION)"
+else
+    NP_TAG="v$BUNDLED_NP_VERSION"
 fi
 NP_VERSION="${NP_TAG#v}"
 say "Getting NotProton $NP_VERSION source"
@@ -90,7 +106,6 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. NotProton prebuilt parts
-PAYLOAD_DEST="$NP_DIR/app/Sources/NotProtonApp/Resources/payload"
 if [ "$BUILD_PAYLOAD_FROM_SOURCE" -eq 1 ]; then
     say "Building NotProton's components from source (slow; this is the advanced path)"
     ( cd "$NP_DIR" && make bridge fonts app-payload )
@@ -102,6 +117,24 @@ else
                  "$ROOT"/NotProton*.zip "$HOME"/Downloads/NotProton*.zip; do
             [ -e "$c" ] && { NP_SOURCE_APP="$c"; break; }
         done
+    fi
+    # Asking for the newest means the newest of both halves. Downloading the release's own
+    # components keeps macSteam's integration and NotProton's loader on the same version.
+    if [ "$NP_USE_LATEST" -eq 1 ] && [ "$NP_VERSION" != "$BUNDLED_NP_VERSION" ]; then
+        if [ -n "$NP_SOURCE_APP" ]; then
+            LOCAL_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+                "$(case "$NP_SOURCE_APP" in *.zip) echo "$NP_SOURCE_APP";; *) echo "$NP_SOURCE_APP/Contents/Info.plist";; esac" 2>/dev/null || true)"
+            if [ "$LOCAL_VERSION" != "$NP_VERSION" ]; then
+                echo "Local NotProton is ${LOCAL_VERSION:-unknown}, but the newest release is $NP_VERSION; fetching its components."
+                NP_SOURCE_APP=""
+            fi
+        fi
+        if [ -z "$NP_SOURCE_APP" ]; then
+            echo "Downloading NotProton $NP_VERSION components"
+            fetch_release_zip "$NP_TAG" "$TMP/NotProton-$NP_VERSION.zip" \
+                || die "Couldn't download NotProton $NP_VERSION components. Run ./build.sh --notproton-app with that version, or drop --notproton-latest to build the pinned pair."
+            NP_SOURCE_APP="$TMP/NotProton-$NP_VERSION.zip"
+        fi
     fi
     # The components already in the tree are the ones this repository ships with, so they are
     # the floor: a local NotProton only replaces them when it is newer. A version that does
@@ -122,9 +155,10 @@ else
             NP_SOURCE_APP=""
         fi
     fi
+    PAYLOAD_VERSION="$BUNDLED_NP_VERSION"
     if [ -z "$NP_SOURCE_APP" ]; then
-        [ "$HAVE_PAYLOAD" -eq 1 ] || die "I couldn't find NotProton's prebuilt components. Download NotProton.zip from https://github.com/NotProtonNot/NotProton/releases (newest: $NP_VERSION), then run: ./build.sh --notproton-app ~/Downloads/NotProton.zip"
-        echo "Using the components already in $PAYLOAD_DEST (NotProton $NP_VERSION)."
+        [ "$HAVE_PAYLOAD" -eq 1 ] || die "I couldn't find NotProton's prebuilt components. Download NotProton.zip from https://github.com/NotProtonNot/NotProton/releases (version $NP_VERSION), then run: ./build.sh --notproton-app ~/Downloads/NotProton.zip"
+        echo "Using the components already in $PAYLOAD_DEST (NotProton $PAYLOAD_VERSION)."
     else
         mkdir -p "$PAYLOAD_DEST"
         # Our runner carries the invoice for what OnlineFix games need, and the released
@@ -136,8 +170,16 @@ else
             cp "$KEEP_RUNNER" "$PAYLOAD_DEST/run"
             chmod +x "$PAYLOAD_DEST/run"
         fi
-        echo "Copied components from: $NP_SOURCE_APP (NotProton ${FOUND:-unknown})"
+        PAYLOAD_VERSION="${FOUND:-unknown}"
+        echo "Copied components from: $NP_SOURCE_APP (NotProton $PAYLOAD_VERSION)"
     fi
+    # macSteam's integration compiles against the source tree and ships these components; a
+    # pair that does not line up is how "it installs but nothing works" reports start.
+    if [ "$PAYLOAD_VERSION" != "$NP_VERSION" ]; then
+        echo "WARNING: the app is patched for NotProton $NP_VERSION but the components are $PAYLOAD_VERSION." >&2
+        echo "         Build the pinned pair (./build.sh) or pass --notproton-app with $NP_VERSION." >&2
+    fi
+    printf '%s\n' "$PAYLOAD_VERSION" > "$PAYLOAD_VERSION_FILE"
 fi
 [ -f "$PAYLOAD_DEST/notproton.dylib" ] || die "NotProton's components are incomplete (notproton.dylib missing)."
 # A bare checkout has no payload folder, so the patch is what gives its runner the
