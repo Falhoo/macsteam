@@ -10,7 +10,32 @@
       <sparkle:version>0.8.23</sparkle:version>
       <sparkle:shortVersionString>0.8.23</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<div style="white-space: pre-wrap">macSteam 0.8.23</div>]]></description>
+      <description><![CDATA[<div style="white-space: pre-wrap">## The newest NotProton, so the newest Steam
+
+macSteam&#x27;s Wine loader, Steam bridge and detours come from NotProton, which means a newer
+NotProton is newer Steam support. This release bundles **NotProton 1.3.1**: Steam builds
+41069, 41073, 41303 and 41428, CrossOver 26.3, and NotProton&#x27;s new plugin host, ownlaunch
+helper and Plugins pane.
+
+## Installing no longer trips over a version
+
+`./build.sh` used to insist on one exact NotProton version and stop with
+&quot;that NotProton is version X, but this build needs exactly Y&quot;. It now asks GitHub for the
+newest release, picks up a NotProton in `/Applications` or `~/Downloads` on its own, and only
+lets a local copy win when it is genuinely newer than the bundled parts. The windowless
+`--install` also does the full job now: NotProton first, then macSteam, in the same order as
+the Install page, and it prints NotProton&#x27;s own result.
+
+## OnlineFix games keep their overrides
+
+NotProton 1.3.1 dropped the OnlineFix block from its runner, which would have handed
+OnlineFix games Wine&#x27;s own `winmm`/`winhttp`/`version` and left them without their proxy
+chain. The runner shipped here keeps the scan (including `*/Binaries/Win64` for Unreal
+projects) and the `WINEDLLOVERRIDES=…=n,b` export, so launch options and the scanner keep
+working exactly as before.
+
+Verified: 624 NotProton tests, 334 OnlineFix tests, and MECCHA CHAMELEON launching through
+Steam as 480 with OnlineFix&#x27;s networking loaded.</div>]]></description>
       <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.23/macSteam-0.8.23.dmg"
                  type="application/octet-stream"
                  sparkle:edSignature="Rzcr4uW30o4tG92+RYH8XrvyDGCXw0ltk94QUXAYLMgoOQs1Sr51hBx0U7KAnTbTSxVYFcSVUAxvbifHLKO1Bg=="
