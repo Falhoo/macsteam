@@ -198,6 +198,13 @@ enum PrefixTools {
                 detail: String(localized: "\(prefix.title) has no prefix at \(prefix.pfx.path(percentEncoded: false)).")
             )
         }
+        let registry = prefix.pfx.appending(path: "system.reg")
+        guard FileManager.default.fileExists(atPath: registry.path(percentEncoded: false)) else {
+            throw StepFailure(
+                step: step,
+                detail: String(localized: "\(prefix.title) has not been set up yet. Launch the game from Steam first.")
+            )
+        }
         return loader
     }
 
@@ -407,7 +414,7 @@ enum PrefixTools {
         }
     }
 
-    static func delete(_ prefix: WinePrefix) throws {
+    static func delete(_ prefix: WinePrefix, launchers: URL = SupportPaths.launchers) throws {
         guard let claim = PrefixStore.claim(prefix) else {
             throw StepFailure(
                 step: String(localized: "Delete prefix"),
@@ -419,6 +426,6 @@ enum PrefixTools {
             try FileManager.default.removeItem(at: prefix.root)
         }
         try? FileManager.default.removeItem(
-            at: SupportPaths.launchers.appending(path: prefix.appID).appending(path: "runner"))
+            at: launchers.appending(path: prefix.appID).appending(path: "runner"))
     }
 }

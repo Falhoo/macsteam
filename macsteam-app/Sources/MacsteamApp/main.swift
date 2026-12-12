@@ -290,14 +290,24 @@ if CommandLine.arguments.contains("--install") {
         exit(EXIT_FAILURE)
     }
     activateCrossOver()
-    do {
-        try SteamInstaller.install(sourceDylib: dylib)
-        print("Installed macSteam into /Applications/Steam.app")
-        exit(EXIT_SUCCESS)
-    } catch {
-        FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
-        exit(EXIT_FAILURE)
+    // The Install page puts NotProton in first (it sets up Steam and the CrossOver tool),
+    // then adds macSteam alongside it. Without the window the same order applies.
+    // dispatchMain keeps the main queue draining: NotProton's install hands work back to the
+    // main actor between steps, and a blocked main thread would freeze it half way.
+    Task { @MainActor in
+        let notProton = await NotProtonEmbed.installIntoSteam()
+        print("NotProton: \(notProton.message)")
+        guard notProton.succeeded else { exit(EXIT_FAILURE) }
+        do {
+            try SteamInstaller.install(sourceDylib: dylib)
+            print("Installed macSteam into /Applications/Steam.app")
+            exit(EXIT_SUCCESS)
+        } catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(EXIT_FAILURE)
+        }
     }
+    dispatchMain()
 }
 
 if CommandLine.arguments.contains("--hubcap-store-bridge") {

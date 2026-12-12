@@ -41,7 +41,7 @@ resolve() {
   NOTPROTON_RUNNER_VARIANT="$1" NOTPROTON_VARIANT_REBUILD="${2:-}" \
     HOME="$work" np_support="$work" np_build="26.3" np_flavor="${3:-rosetta}" \
     log="$work/log" PATH="$PATH" \
-    sh -c '. "$1/block.sh"; printf "%s" "$CX_ROOT"' sh "$work"
+    sh -ec '. "$1/block.sh"; printf "%s" "$CX_ROOT"' sh "$work"
 }
 
 # Each build is named crossover-<build>+<names>@<hash>, so the newest one is the current one.
@@ -232,6 +232,68 @@ printf 'junk\n' > "$work/trees/one/aarch64-windows/.DS_Store"
 ok "an arch folder holding only .DS_Store does not satisfy that arch" \
   "$(resolve 'one' '' fex)" "$base"
 rmdir "$work/trees/one/aarch64-windows" 2>/dev/null || rm -rf "$work/trees/one/aarch64-windows"
+
+echo "== a FEX runner takes i386 where its own copy has no arm64 slot"
+: > "$work/log"
+mkdir -p "$base/lib/dxvk/i386-windows" "$base/lib/dxvk/x86_64-windows" \
+         "$work/trees/dxvk/i386-windows" "$work/trees/dxvk/x86_64-windows"
+dll "$work/trees/dxvk/i386-windows/d3d9.dll" thirtytwo
+dll "$work/trees/dxvk/x86_64-windows/d3d9.dll" sixtyfour
+desc dxvkmac <<CONF
+label = Dxvkmac
+variant = DXVK
+src = trees/dxvk
+dst = lib/dxvk
+CONF
+got=$(resolve 'dxvkmac' '' fex)
+ok "a tree with i386 is used where the runner has no arm64 slot" "$got" "$(newest dxvkmac)"
+ok "and its i386 DLL is laid down" \
+  "$(tr -d '\000' < "$got/lib/dxvk/i386-windows/d3d9.dll")" "Wine builtin DLLthirtytwo"
+mkdir -p "$work/trees/sixtyfour/x86_64-windows"
+dll "$work/trees/sixtyfour/x86_64-windows/d3d9.dll" sixtyfour
+desc sixtyfour <<CONF
+label = Sixtyfour
+variant = DXVK
+src = trees/sixtyfour
+dst = lib/dxvk
+CONF
+ok "a tree with only x86_64 is refused there" "$(resolve 'sixtyfour' '' fex)" "$base"
+ok "and is used where x86_64 Wine runs" "$(resolve 'sixtyfour' '' rosetta)" "$(newest sixtyfour)"
+: > "$work/log"
+mkdir -p "$work/trees/old/i386-windows" "$work/trees/old/x86_64-windows"
+dll "$work/trees/old/i386-windows/d3d11.dll" old
+dll "$work/trees/old/x86_64-windows/d3d11.dll" old
+desc oldx86 <<CONF
+label = Oldx86
+variant = Backend
+src = trees/old
+dst = lib/dxmt
+CONF
+mkdir -p "$base/lib/dxmt/i386-windows"
+ok "an x86 tree with i386 in it is refused beside an arm64 slot" "$(resolve 'oldx86' '' fex)" "$base"
+rmdir "$base/lib/dxmt/i386-windows"
+: > "$work/log"
+mkdir -p "$base/lib/armonly/aarch64-windows" "$work/trees/armonly/aarch64-windows"
+dll "$work/trees/armonly/aarch64-windows/d3d11.dll" arm
+desc armonly <<CONF
+label = Armonly
+variant = Backend
+src = trees/armonly
+dst = lib/armonly
+CONF
+ok "an arm64 tree is refused where Rosetta runs, even with no x86_64 slot" \
+  "$(resolve 'armonly' '' rosetta)" "$base"
+ok "and is used where arm64 Wine runs" "$(resolve 'armonly' '' fex)" "$(newest armonly)"
+mkdir -p "$base/lib/thirtytwo/i386-windows" "$work/trees/thirtytwo/i386-windows"
+dll "$work/trees/thirtytwo/i386-windows/d3d9.dll" thirtytwo
+desc thirtytwo <<CONF
+label = Thirtytwo
+variant = DXVK
+src = trees/thirtytwo
+dst = lib/thirtytwo
+CONF
+ok "an i386 tree is refused where Rosetta runs" "$(resolve 'thirtytwo' '' rosetta)" "$base"
+ok "and is used on FEX" "$(resolve 'thirtytwo' '' fex)" "$(newest thirtytwo)"
 # A tree naming no architecture is not filtered: dst may be a flat directory.
 : > "$work/log"
 mkdir -p "$work/trees/flat"
@@ -737,6 +799,115 @@ ok "leftovers stay while a build holds the lock" "$([ -d "$scratch.new" ] && ech
 wait "$held"
 resolve gc > /dev/null
 ok "and go once it doesn't" "$([ -e "$scratch.new" ] || [ -e "$scratch.old" ] || [ -e "$trash" ] || echo gone)" "gone"
+
+echo "== a plugin brings its variants"
+for t in vr plain; do
+  mkdir -p "$work/trees/$t/x86_64-windows"
+  dll "$work/trees/$t/x86_64-windows/d3d11.dll" "$t"
+  desc "$t-dxmt" <<CONF
+variant = Graphics
+src     = trees/$t
+dst     = lib/dxmt
+CONF
+done
+mkdir -p "$work/trees/extra/x86_64-windows" "$work/plugins"
+dll "$work/trees/extra/x86_64-windows/extra.dll" extra
+desc extra <<CONF
+variant = Loader
+src     = trees/extra
+dst     = lib/wine
+CONF
+desc elsewhere <<CONF
+variant = Loader
+src     = trees/extra
+dst     = lib/wine
+build   = 99.9
+CONF
+cat > "$work/plugins/50-vr.conf" <<CONF
+[NOTPROTON_VR]
+label    = VR
+variants = vr-dxmt
+[NOTPROTON_VR_MIRROR]
+label    = Mirror
+depends  = NOTPROTON_VR
+variants = vr-dxmt
+[NOTPROTON_OTHER]
+label    = Other
+variants = plain-dxmt
+[NOTPROTON_GONE]
+label    = Gone
+variants = missing
+[NOTPROTON_ELSE]
+label    = Elsewhere
+variants = elsewhere
+[NOTPROTON_BOTH]
+label    = Both
+variants = vr-dxmt
+variants = extra
+CONF
+presolve() {
+  ( for kv in $2; do export "${kv?}"; done; resolve "$1" )
+}
+
+: > "$work/log"
+ok "plugin on" "$(presolve '' NOTPROTON_VR=1)" "$(newest vr-dxmt)"
+logged "logged" "NOTPROTON_VR adds variant vr-dxmt"
+ok "variant tree" "$(tr -d '\000' < "$(newest vr-dxmt)/lib/dxmt/x86_64-windows/d3d11.dll")" \
+  "Wine builtin DLLvr"
+ok "plugin off" "$(presolve '' NOTPROTON_VR=0)" "$base"
+ok "sub-option, parent off" "$(presolve '' NOTPROTON_VR_MIRROR=1)" "$base"
+ok "sub-option shares parent's variant" \
+  "$(presolve '' 'NOTPROTON_VR=1 NOTPROTON_VR_MIRROR=1')" "$(newest vr-dxmt)"
+ok "missing variant" "$(presolve '' NOTPROTON_GONE=1)" "$base"
+: > "$work/log"
+ok "variant for other builds" "$(presolve '' NOTPROTON_ELSE=1)" "$base"
+logged "plugin kept without it" "NOTPROTON_ELSE has no variant for this tool, runs without one"
+ok "launch variant, other group" "$(presolve extra NOTPROTON_VR=1)" \
+  "$(newest extra+vr-dxmt)"
+ok "two variants" "$(presolve '' NOTPROTON_BOTH=1)" "$(newest extra+vr-dxmt)"
+
+asked() {
+  ( for kv in $2; do export "${kv?}"; done
+    NOTPROTON_RUNNER_VARIANT="$1" HOME="$work" np_support="$work" np_build="26.3" np_flavor=rosetta \
+      log="$work/log" PATH="$PATH" sh -c '. "$1/block.sh"; printf "%s" "$np_variant_asked"' sh "$work" )
+}
+ok "launch variant asked once" "$(asked vr-dxmt NOTPROTON_VR=1)" "vr-dxmt"
+ok "same runner" "$(presolve vr-dxmt NOTPROTON_VR=1)" "$(newest vr-dxmt)"
+
+: > "$work/log"
+ok "launch variant wins" "$(presolve plain-dxmt NOTPROTON_VR=1)" "$(newest plain-dxmt)"
+logged "plugin skipped" \
+  "NOTPROTON_VR skipped, launch options picked plain-dxmt for Graphics"
+: > "$work/log"
+ok "unusable launch variant" \
+  "$(presolve notinstalled NOTPROTON_VR=1)" "$(newest vr-dxmt)"
+: > "$work/log"
+ok "first plugin wins" "$(presolve '' 'NOTPROTON_VR=1 NOTPROTON_OTHER=1')" \
+  "$(newest vr-dxmt)"
+logged "second plugin skipped" \
+  "NOTPROTON_OTHER skipped, NOTPROTON_VR picked vr-dxmt for Graphics"
+
+cat > "$work/plugins/60-backend.conf" <<CONF
+[NOTPROTON_DXMT_ONLY]
+label             = DXMT only
+graphics_backends = dxmt
+variants          = plain-dxmt
+CONF
+ok "a backend row with Automatic" "$(presolve '' 'NOTPROTON_DXMT_ONLY=1 verb=waitforexitandrun')" "$base"
+echo CX_GRAPHICS_BACKEND=dxmt > "$work/defaults-rosetta"
+ok "the panel's default backend picks its variant" \
+  "$(presolve '' 'NOTPROTON_DXMT_ONLY=1 verb=waitforexitandrun')" "$(newest plain-dxmt)"
+rm -f "$work/defaults-rosetta" "$work/plugins/60-backend.conf"
+
+cat > "$work/plugins/61-trim.conf" <<CONF
+[NOTPROTON_TRIM]
+label    = Trim
+variants = onlyremove
+CONF
+: > "$work/log"
+ok "a plugin's variant that only removes is picked" "$(presolve '' NOTPROTON_TRIM=1)" "$(newest onlyremove)"
+ok "after another variant was read" "$(presolve vr-dxmt NOTPROTON_TRIM=1)" "$(newest onlyremove+vr-dxmt)"
+rm -f "$work/plugins/61-trim.conf"
 
 [ "$fail" -eq 0 ] || exit 1
 echo "==> runnervariantcheck: variants build on demand, refuse bad trees and fall back"

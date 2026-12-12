@@ -60,8 +60,11 @@ One script builds the whole app (macSteam, NotProton and OnlineFix together):
 ./build.sh
 ```
 
-NotProton's prebuilt parts come from NotProton 1.2.6 in `/Applications` or `~/Downloads`;
-point it elsewhere (or at the release zip) with `./build.sh --notproton-app PATH`.
+The build asks GitHub for the newest NotProton release and uses NotProton's prebuilt
+parts: a different version is fine (newer only wins over the one in the tree), and a copy
+in `/Applications` or `~/Downloads` is picked up automatically — point it elsewhere (or at
+the release zip) with `./build.sh --notproton-app PATH`. The bundled parts are NotProton
+1.3.1, which carries the Steam builds 41069–41428 detours, i.e. current Steam.
 The result is `dist/macSteam.app`.
 
 There is also a science experiment in the repo, a macSteam launcher that does not modify the Steam app bundle in any way. It is included for the enjoyment of others, but is not intended to be used. 

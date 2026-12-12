@@ -20,6 +20,8 @@ void np_webpatch_set_fex_tools(const char *const *names, size_t count);
 // at, used to work out which runner variants can be offered for a game.
 void np_webpatch_set_tool_builds(const char *const *names, const char *const *builds,
                                  const char *const *archs, size_t count);
+void np_webpatch_set_tool_flavors(const char *const *names, const char *const *flavors,
+                                  size_t count);
 
 // NULL for a runner whose file couldn't be read, which hides the page.
 void np_webpatch_set_defaults(const char *rosetta, const char *fex);
@@ -32,13 +34,27 @@ typedef struct {
     const char *label;
     int         fex;
     const char *override; // KEY=VALUE lines, NULL when the build has no own set
+    int         d3dmetal;
+    int         crossarch;
 } np_webpatch_build_t;
 
 void np_webpatch_set_builds(const np_webpatch_build_t *builds, size_t count);
 
+#define NP_SHOW_ALL_PLUGINS_FILE "show-all-plugins"
+#define NP_DISMISSED_FIXES_FILE "dismissed-fixes"
+#define NP_DISMISSED_MARKS_FILE "dismissed-marks"
+#define NP_DISMISSED_MAX        (256 * 1024)
+#define NP_HIDE_FIX_ALERTS_FILE "hide-fix-alerts"
+#define NP_HIDE_FIX_MARKS_FILE "hide-fix-marks"
+
 // For tests, so they don't depend on the plugins or variants installed on the machine.
 void np_webpatch_set_features(const char *ready, const char *rows);
+void np_webpatch_set_show_all(int on);
+void np_webpatch_set_fix_notices(int hidden);
 void np_webpatch_set_variants(const char *rows);
+char *np_webpatch_live_json(const char *const *names, const char *const *builds,
+                            const char *const *archs, size_t count,
+                            const char *const *mac_tools, size_t mac_count);
 
 // The compat UIs, named so a caller can compare against the table rather than a literal
 // of its own that a rename would leave behind. forcetool calls SpecifyCompatTool straight

@@ -1,5 +1,5 @@
 'use strict';
-const { panel, walk, details, runner, FORMS } = require('./harness');
+const { panel, walk, details, runner, liveList, FORMS } = require('./harness');
 
 const emit = process.argv[2];
 if (!emit) { console.error('usage: defaults.js <emit>'); process.exit(2); }
@@ -65,7 +65,7 @@ const settingsRow = (ns, re) => ns.find(x => x.type === 'Field' && re.test(x.pro
   x.props.children.props.className === 'MSCXSetBtn');
 const fieldButton = (ns, re) => { const f = settingsRow(ns, re); return f && f.props.children; };
 const field = (ns, label) => ns.find(x => x.type === 'FieldDropdown' && x.props.label === label);
-const row = (ns, label) => ns.find(x => x.type === 'Toggle' && x.props.label === label);
+const row = (ns, label) => ns.find(x => (x.type === 'Toggle' || x.type === 'ToggleField') && x.props.label === label);
 
 function openPage(form, builds, { tool, reply, data, lang } = {}) {
   const g = data ? { document: { documentElement: { lang: 'en' } } } : globalsWith(SAVED);
@@ -121,6 +121,87 @@ function defaultToolCases(form) {
   o.h.unmount();
   told(o.g, 'notproton-25.0');
   t.ok(ver(o.r()) === 'notproton-26.1-fex', 'a page that has gone stops listening');
+  return t.failed;
+}
+
+async function showAllCases(form) {
+  const t = runner(form + ' show all');
+  if (form === 'component') return t.failed;
+  const label = 'Game-Specific Plugins Are Shown as Available for Every Game';
+  let { g, sent, r } = openPage(form, BUILDS);
+  t.ok(row(r(), label) && row(r(), label).props.checked === false, 'off by default');
+  const secs = r().filter(x => x.type === 'Section').map(x => x.props.label);
+  t.ok(secs.indexOf('NotProton') >= 0 && secs.indexOf('NotProton') < secs.indexOf('Default Compatibility Settings'),
+       `in its own section above the defaults (${secs.join(', ')})`);
+  row(r(), label).props.onChange(true);
+  await settle(); await settle();
+  t.ok(sent.length === 1 && sent[0].route === 'NotProton.SetShowAllPlugins#1' && sent[0].appid === 1,
+       `on sends 1 (${JSON.stringify(sent)})`);
+  t.ok(g.MSCXShowAllPlugins === true && row(r(), label).props.checked === true, 'and shows as on');
+  row(r(), label).props.onChange(false);
+  await settle(); await settle();
+  t.ok(sent[1] && sent[1].appid === 0 && g.MSCXShowAllPlugins === false, 'off sends 0');
+
+  ({ g, sent, r } = openPage(form, BUILDS, { reply: () => REFUSED }));
+  row(r(), label).props.onChange(true);
+  await settle(); await settle();
+  t.ok(g.MSCXShowAllPlugins === false && row(r(), label).props.checked === false, 'refused stays off');
+  return t.failed;
+}
+
+async function refusedCases(form) {
+  const t = runner(form + ' refused plugins');
+  if (form === 'component') return t.failed;
+  const bad = () => r().find(x => x.type === 'Field' && / not loaded$/.test(x.props.label));
+  const lines = () => (bad().props.description || []).map(d => d.props.children);
+  let { g, r } = openPage(form, BUILDS);
+  t.ok(!bad(), 'nothing refused, no row');
+  const live = (e, en) => ({ s: 0, h: 0, r: {}, f: [], v: [], x: {}, y: {}, m: [], e, en });
+  g.MSCXLive = live([{ s: 'NOTPROTON_A', c: 'unknown-field:wibble' }], 1);
+  t.ok(bad() && bad().props.label === 'A plugin was not loaded'
+       && lines().join('|') === 'NOTPROTON_A: \u201cwibble\u201d is not a field that this version of NotProton recognizes',
+       `one refusal (${bad() && lines().join('|')})`);
+  g.MSCXLive = live([{ s: 'NOTPROTON_B', c: 'slider-shape' }, { s: 'NOTPROTON_C', c: 'bad-default' },
+                     { s: '10-x.conf', c: 'no-header' }, { s: 'NOTPROTON_D', c: 'limit' },
+                     { s: 'NOTPROTON_E', c: 'limit' }, { s: 'NOTPROTON_F', c: 'limit:build' },
+                     { s: 'NOTPROTON_G', c: 'row-too-long:env' }, { s: 'NOTPROTON_H', c: 'bad-type:toggle' }], 12);
+  t.ok(bad() && bad().props.label === '12 plugins were not loaded' && lines().join('|') === [
+    'NOTPROTON_B: The slider\'s values are invalid', 'NOTPROTON_C: \u201cdefault\u201d has an invalid value',
+    '10-x.conf: The file doesn\'t start with a header', 'There are too many plugin rows',
+    'NOTPROTON_F: \u201cbuild\u201d is duplicated too many times', 'NOTPROTON_G: The row is too long',
+    'NOTPROTON_H: \u201ctoggle\u201d is not a row type that NotProton supports', 'and 4 more'].join('|'),
+    `several, one line each (${bad() && lines().join('|')})`);
+  g.MSCXLive = live([{ s: 'NOTPROTON_I', c: "unknown-field:$'x" }], 1);
+  t.ok(bad() && lines().join('|') === 'NOTPROTON_I: \u201c$\'x\u201d is not a field that this version of NotProton recognizes',
+       `a $ in a field name is shown as written (${bad() && lines().join('|')})`);
+  return t.failed;
+}
+
+async function fixNoticeCases(form) {
+  const t = runner(form + ' fix notices');
+  if (form === 'component') return t.failed;
+  const alert = 'Hide the \u201cFixes for This Game\u201d Alert', mark = 'Hide Alerts on Individual Plugins';
+  let { g, sent, r } = openPage(form, BUILDS);
+  t.ok(row(r(), alert) && row(r(), alert).props.checked === false
+       && row(r(), mark) && row(r(), mark).props.checked === false, 'both off by default');
+  t.ok(row(r(), mark).props.description.startsWith('By default, a plugin in a game'), 'the plugin alerts setting explains itself');
+  row(r(), mark).props.onChange(true);
+  await settle(); await settle();
+  t.ok(sent.length === 1 && sent[0].route === 'NotProton.SetFixNotices#1' && sent[0].appid === 2,
+       `hiding the marks sends 2 (${JSON.stringify(sent)})`);
+  t.ok(g.MSCXFixNotices === 2 && row(r(), mark).props.checked === true && row(r(), alert).props.checked === false,
+       'and only the marks show as hidden');
+  row(r(), alert).props.onChange(true);
+  await settle(); await settle();
+  t.ok(sent[1] && sent[1].appid === 3 && g.MSCXFixNotices === 3, 'hiding the alert as well sends 3');
+  row(r(), mark).props.onChange(false);
+  await settle(); await settle();
+  t.ok(sent[2] && sent[2].appid === 1 && g.MSCXFixNotices === 1, 'showing the marks again keeps the alert hidden');
+
+  ({ g, sent, r } = openPage(form, BUILDS, { reply: () => REFUSED }));
+  row(r(), alert).props.onChange(true);
+  await settle(); await settle();
+  t.ok(row(r(), alert).props.checked === false, 'refused stays off');
   return t.failed;
 }
 
@@ -313,6 +394,16 @@ for (const form of Object.keys(FORMS)) {
   const dropdowns = ns => ns.filter(x => x.type === 'Dropdown');
   const last = () => (written.length ? written[written.length - 1].opts : null);
 
+  {
+    const HUD = JSON.stringify([{ k: 'NOTPROTON_HUD', l: 'Hud', on: '1', off: '', dep: '', d: '',
+                                  cw: ['*'], ev: ['MTL_HUD_ENABLED=1'] }]).replace(/"(\w+)":/g, '$1:');
+    const { render: PF } = panel(emit, form,
+      Object.assign(globalsWith(SAVED), liveList(HUD, ['fexmac'])), { fexTools: FEX_TOOLS, feats: HUD });
+    const hud = walk(PF({ details: details('', { strCompatToolName: 'fexmac' }) }))
+      .find(x => x.props && x.props.label === 'Hud');
+    t.ok(hud && !hud.props.checked, 'a tool we did not install does not read our defaults');
+  }
+
   let r = nodes('%command%');
   t.ok(dropdowns(r)[0].props.selectedOption === 'dxmt', 'an unset backend shows the default');
   t.ok(row(r, 'Metal HUD').props.checked === true, 'an unset row shows the default');
@@ -320,6 +411,18 @@ for (const form of Object.keys(FORMS)) {
   t.ok(dropdowns(r)[1].props.selectedOption === '1.5', 'an unset upscaler shows the default factor');
   t.ok(!r.some(x => (x.type === 'Button' || x.type === 'button') && x.props.children === 'Reset to defaults'),
        'a game has no Reset to defaults');
+
+  {
+    const off = { rosetta: { ...SAVED.rosetta, NOTPROTON_GAME_MODE: '0' }, fex: SAVED.fex };
+    const { render: PG, written: gw } = panel(emit, form, globalsWith(off), { fexTools: FEX_TOOLS });
+    const gm = o => row(walk(PG({ details: details(o, { strCompatToolName: 'notproton' }) })), 'Disable macOS Game Mode');
+    const gwLast = () => (gw.length ? gw[gw.length - 1].opts : '');
+    t.ok(gm('%command%').props.checked === true, 'a default of 0 shows Game Mode disabled');
+    gw.length = 0;
+    gm('%command%').props.onChange(false);
+    t.ok(/(^|\s)NOTPROTON_GAME_MODE=1(\s|$)/.test(gwLast()), `a game turns Game Mode back on over the default (${gwLast()})`);
+    t.ok(gm('NOTPROTON_GAME_MODE=1 %command%').props.checked === false, "the game's 1 wins over the default");
+  }
 
   r = nodes('MTL_HUD_ENABLED=0 CX_GRAPHICS_BACKEND=auto %command%');
   t.ok(row(r, 'Metal HUD').props.checked === false, "the game's 0 wins over the default");
@@ -489,6 +592,9 @@ for (const form of Object.keys(FORMS)) {
   failed += defaultToolCases(form);
   failed += splicedCases(form);
   failed += await italianCases(form);
+  failed += await showAllCases(form);
+  failed += await fixNoticeCases(form);
+  failed += await refusedCases(form);
 }
 return failed;
 }

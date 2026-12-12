@@ -12,6 +12,7 @@ public enum NotProtonEmbed {
         case status
         case prefixes
         case backups
+        case plugins
 
         public var title: String { Pane(rawValue: rawValue)?.label ?? rawValue }
         public var symbol: String { Pane(rawValue: rawValue)?.symbol ?? "questionmark" }
@@ -46,6 +47,7 @@ public enum NotProtonEmbed {
         case .status: return wrap(StatusView())
         case .prefixes: return wrap(PrefixesView())
         case .backups: return wrap(BackupsView())
+        case .plugins: return wrap(PluginsView())
         }
     }
 

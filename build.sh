@@ -1,8 +1,8 @@
 #!/bin/bash
-# Builds ONE app that contains macSteam and NotProton 1.2.6.
+# Builds ONE app that contains macSteam and the newest NotProton there is.
 #
-#   ./build.sh                          (uses /Applications/NotProton.app for NotProton's prebuilt parts)
-#   ./build.sh --notproton-app PATH     (PATH = a NotProton 1.2.6 .app, or the NotProton.zip you downloaded)
+#   ./build.sh                          (uses the newest NotProton it can find on this Mac)
+#   ./build.sh --notproton-app PATH     (PATH = a NotProton .app, or the NotProton.zip you downloaded)
 #
 # Result: dist/macSteam.app
 set -euo pipefail
@@ -10,9 +10,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-NP_TAG="v1.2.6"
-NP_VERSION="1.2.6"
+# NotProton ships the Wine loader, the Steam bridge and the per-Steam-build detours, so a
+# newer NotProton is also newer Steam support. "auto" asks GitHub for the newest release and
+# falls back to the pinned one when there is no network.
+NP_TAG="auto"
+NP_FALLBACK_TAG="v1.3.1"
 NP_REPO="https://github.com/NotProtonNot/NotProton.git"
+PATCH_DIR="$ROOT/patches"
 NP_DIR="$ROOT/notproton"
 APP_FILE="macSteam.app"
 DIST="$ROOT/dist"
@@ -50,7 +54,23 @@ if ! xcrun --find xcstringstool >/dev/null 2>&1; then
 fi
 [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || die "macOS 15 or newer is needed."
 
+newest_tag() {
+    command -v curl >/dev/null || return 1
+    curl -fsSL --max-time 15 "https://api.github.com/repos/NotProtonNot/NotProton/releases/latest" 2>/dev/null \
+        | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1
+}
+
+ver_gt() {  # ver_gt A B -> true when A is a newer version than B
+    [ "$1" = "$2" ] && return 1
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+
 # ---------------------------------------------------------------- 2. NotProton source
+if [ "$NP_TAG" = "auto" ]; then
+    NP_TAG="$(newest_tag || true)"
+    [ -n "$NP_TAG" ] || NP_TAG="$NP_FALLBACK_TAG"
+fi
+NP_VERSION="${NP_TAG#v}"
 say "Getting NotProton $NP_VERSION source"
 # The sources ship with this repository; a bare checkout from before they were
 # added still fetches them, so both kinds of working copy build.
@@ -58,9 +78,13 @@ if [ ! -d "$NP_DIR" ]; then
     git clone --depth 1 --branch "$NP_TAG" "$NP_REPO" "$NP_DIR"
 fi
 if [ ! -f "$NP_DIR/app/Sources/NotProtonApp/Embed.swift" ]; then
-    git -C "$NP_DIR" apply "$ROOT/patches/notproton-1.2.6.patch" \
-        || die "Couldn't apply the NotProton patch. Delete the 'notproton' folder and run this again."
-    echo "Applied the macSteam integration patch to NotProton."
+    NP_PATCH="$PATCH_DIR/notproton-$NP_VERSION.patch"
+    [ -f "$NP_PATCH" ] || NP_PATCH="$(ls -1 "$PATCH_DIR"/notproton-[0-9]*.patch 2>/dev/null | sort -V | tail -1)"
+    [ -n "${NP_PATCH:-}" ] && [ -f "$NP_PATCH" ] || die "The NotProton patch is missing from patches/."
+    git -C "$NP_DIR" apply --3way "$NP_PATCH" 2>/dev/null \
+        || ( cd "$NP_DIR" && patch -p1 -N -f < "$NP_PATCH" >/dev/null 2>&1 ) \
+        || die "Couldn't apply $(basename "$NP_PATCH") to NotProton $NP_VERSION. Delete the 'notproton' folder and run this again."
+    echo "Applied $(basename "$NP_PATCH") to NotProton."
 else
     echo "NotProton source already patched."
 fi
@@ -71,7 +95,7 @@ if [ "$BUILD_PAYLOAD_FROM_SOURCE" -eq 1 ]; then
     say "Building NotProton's components from source (slow; this is the advanced path)"
     ( cd "$NP_DIR" && make bridge fonts app-payload )
 else
-    say "Taking NotProton's prebuilt components from a NotProton $NP_VERSION app"
+    say "Taking NotProton's prebuilt components"
     TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
     if [ -z "$NP_SOURCE_APP" ]; then
         for c in /Applications/NotProton.app "$HOME/Applications/NotProton.app" \
@@ -79,44 +103,49 @@ else
             [ -e "$c" ] && { NP_SOURCE_APP="$c"; break; }
         done
     fi
-    if [ -z "$NP_SOURCE_APP" ] && [ -f "$PAYLOAD_DEST/notproton.dylib" ]; then
-        echo "No NotProton $NP_VERSION app found; reusing the components already in $PAYLOAD_DEST."
-    else
-    [ -n "$NP_SOURCE_APP" ] || die "I couldn't find NotProton $NP_VERSION. Download NotProton.zip from https://github.com/NotProtonNot/NotProton/releases (version $NP_VERSION), then run: ./build.sh --notproton-app ~/Downloads/NotProton.zip"
-    case "$NP_SOURCE_APP" in
-        *.zip) ditto -x -k "$NP_SOURCE_APP" "$TMP/x"; NP_SOURCE_APP="$(find "$TMP/x" -maxdepth 2 -name '*.app' | head -1)" ;;
-    esac
-    [ -d "$NP_SOURCE_APP" ] || die "Not an app: $NP_SOURCE_APP"
-    FOUND="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$NP_SOURCE_APP/Contents/Info.plist" 2>/dev/null || true)"
-    [ "$FOUND" = "$NP_VERSION" ] || die "That NotProton is version '${FOUND:-unknown}', but this build needs exactly $NP_VERSION. Download $NP_VERSION from the NotProton releases page and use --notproton-app."
-    SRC_PAYLOAD="$NP_SOURCE_APP/Contents/Resources/NotProtonApp_NotProtonApp.bundle/Contents/Resources/payload"
-    [ -d "$SRC_PAYLOAD" ] || die "That NotProton app doesn't contain the expected components folder."
-    mkdir -p "$PAYLOAD_DEST"
-    # The prebuilt NotProton runner joins its arguments with "$*", which splits a
-    # game path that contains spaces and hides OnlineFix from the loader scan. Keep
-    # the runner from this source tree, which captures the executable argument whole.
-    KEEP_RUNNER="$TMP/run.macsteam"
-    cp "$PAYLOAD_DEST/run" "$KEEP_RUNNER" 2>/dev/null || true
-    rsync -a --delete "$SRC_PAYLOAD/" "$PAYLOAD_DEST/"
-    if [ -f "$KEEP_RUNNER" ]; then
-        cp "$KEEP_RUNNER" "$PAYLOAD_DEST/run"
-        chmod +x "$PAYLOAD_DEST/run"
+    # The components already in the tree are the ones this repository ships with, so they are
+    # the floor: a local NotProton only replaces them when it is newer. A version that does
+    # not match exactly is fine, which is what used to stop people from installing.
+    HAVE_PAYLOAD=0
+    [ -f "$PAYLOAD_DEST/notproton.dylib" ] && HAVE_PAYLOAD=1
+    FOUND=""
+    if [ -n "$NP_SOURCE_APP" ]; then
+        case "$NP_SOURCE_APP" in
+            *.zip) ditto -x -k "$NP_SOURCE_APP" "$TMP/x"; NP_SOURCE_APP="$(find "$TMP/x" -maxdepth 2 -name '*.app' | head -1)" ;;
+        esac
+        [ -d "$NP_SOURCE_APP" ] || die "Not an app: $NP_SOURCE_APP"
+        FOUND="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$NP_SOURCE_APP/Contents/Info.plist" 2>/dev/null || true)"
+        SRC_PAYLOAD="$NP_SOURCE_APP/Contents/Resources/NotProtonApp_NotProtonApp.bundle/Contents/Resources/payload"
+        [ -d "$SRC_PAYLOAD" ] || die "That NotProton app doesn't contain the expected components folder."
+        if [ "$HAVE_PAYLOAD" -eq 1 ] && ! ver_gt "${FOUND:-0}" "$NP_VERSION"; then
+            echo "NotProton ${FOUND:-unknown} is not newer than the bundled $NP_VERSION; keeping the bundled components."
+            NP_SOURCE_APP=""
+        fi
     fi
-    echo "Copied components from: $NP_SOURCE_APP"
+    if [ -z "$NP_SOURCE_APP" ]; then
+        [ "$HAVE_PAYLOAD" -eq 1 ] || die "I couldn't find NotProton's prebuilt components. Download NotProton.zip from https://github.com/NotProtonNot/NotProton/releases (newest: $NP_VERSION), then run: ./build.sh --notproton-app ~/Downloads/NotProton.zip"
+        echo "Using the components already in $PAYLOAD_DEST (NotProton $NP_VERSION)."
+    else
+        mkdir -p "$PAYLOAD_DEST"
+        # Our runner carries the invoice for what OnlineFix games need, and the released
+        # NotProton's runner has since dropped that block, so keep the one from this tree.
+        KEEP_RUNNER="$TMP/run.macsteam"
+        cp "$PAYLOAD_DEST/run" "$KEEP_RUNNER" 2>/dev/null || true
+        rsync -a --delete "$SRC_PAYLOAD/" "$PAYLOAD_DEST/"
+        if [ -f "$KEEP_RUNNER" ]; then
+            cp "$KEEP_RUNNER" "$PAYLOAD_DEST/run"
+            chmod +x "$PAYLOAD_DEST/run"
+        fi
+        echo "Copied components from: $NP_SOURCE_APP (NotProton ${FOUND:-unknown})"
     fi
 fi
 [ -f "$PAYLOAD_DEST/notproton.dylib" ] || die "NotProton's components are incomplete (notproton.dylib missing)."
-# The payload folder is ignored in this repository, so the patch is what a fresh
-# checkout has. Applying it to an already-fixed runner is a no-op.
-RUNNER_PATCH="$ROOT/patches/notproton-run-whole-path.patch"
+# A bare checkout has no payload folder, so the patch is what gives its runner the
+# OnlineFix block. Applying it to an already-fixed runner is a no-op.
+RUNNER_PATCH="$ROOT/patches/notproton-run-onlinefix.patch"
 if [ -f "$RUNNER_PATCH" ]; then
     ( cd "$PAYLOAD_DEST" && patch -p1 -N -f < "$RUNNER_PATCH" >/dev/null 2>&1 ) || true
-    rm -f "$PAYLOAD_DEST/run.rej" "$PAYLOAD_DEST/run.orig"
-fi
-RUNNER_NESTED_PATCH="$ROOT/patches/notproton-run-nested-onlinefix.patch"
-if [ -f "$RUNNER_NESTED_PATCH" ]; then
-    ( cd "$PAYLOAD_DEST" && patch -p1 -N -f < "$RUNNER_NESTED_PATCH" >/dev/null 2>&1 ) || true
-    rm -f "$PAYLOAD_DEST/run.rej" "$PAYLOAD_DEST/run.orig"
+    rm -f "$PAYLOAD_DEST"/run.rej* "$PAYLOAD_DEST"/run.orig*
 fi
 grep -q 'np_launch_exe=' "$PAYLOAD_DEST/run"     || die "The NotProton runner is missing the whole-path launch fix."
 grep -q 'np_nested_onlinefix' "$PAYLOAD_DEST/run" || die "The NotProton runner is missing the nested OnlineFix scan."

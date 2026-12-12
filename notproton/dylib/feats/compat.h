@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <mach-o/loader.h>
 
 #include "../util/buildid.h"
 
@@ -20,7 +21,7 @@
 #define COMPAT_PLATFORM_WINDOWS  0x1
 #define COMPAT_PLATFORM_MACOS    0x2
 
-// Tool entry fields ahead of the insertion point. These never move.
+#define COMPAT_TOOL_HEAD_OFF        0x24
 #define COMPAT_TOOL_GATE_FLAGS_OFF  0x24
 #define COMPAT_TOOL_GATE_HIDDEN     0x1
 #define COMPAT_TOOL_PRIORITY_OFF    0x38
@@ -36,6 +37,8 @@
 // the two disagree about how far the struct shifted. The oslist gate is optional
 // and corroborates the result at the far end.
 int np_compat_probe_tool_layout(uintptr_t appid_gate, uintptr_t oslist_gate);
+
+int np_compat_probe_head_shift(uintptr_t yld_register_tool);
 
 // Reads the enabled-flag offset from BIsCompatibilityToolEnabled. Returns 0
 // when the flag cannot be located, leaving the baseline in place.
@@ -53,6 +56,7 @@ void *np_compat_user(const void *compat_mgr);
 // insertion point come back unchanged.
 uint32_t np_compat_tool_off(uint32_t reference_off);
 
+const char *np_compat_tool_name(const void *tool);
 // Live stride of the manager's tool array.
 size_t np_compat_tool_stride(void);
 
@@ -69,6 +73,11 @@ int  np_compat_adopt_tools(const char *tools_dir);
 // no longer in it.
 int  np_compat_ensure_tool_manifest(void);
 void np_compat_force_enable(void *compat_mgr);
+
+// Swaps vtable slot 0 (the enabled getter) so Steam can't read the flag while it's still 0.
+int  np_compat_bind_manager(const struct mach_header_64 *mh, intptr_t slide,
+                            uintptr_t bis_enabled);
+bool np_compat_is_manager(const void *obj);
 
 // Platform bitmask for an app. Reports 0 when the function was not resolved,
 // which reads as "cannot say" rather than as every platform at once.
@@ -134,6 +143,9 @@ const char *np_compat_fallback_tool_name(void);
 size_t np_compat_fex_tools(const char **names, size_t max);
 size_t np_compat_tool_builds(const char **names, const char **builds, const char **archs,
                              size_t max);
+size_t np_compat_tool_flavors(const char **names, const char **flavors, size_t max);
+
+size_t np_compat_mac_tools(const char **names, size_t max);
 
 typedef struct {
     const char *name;
@@ -151,11 +163,14 @@ uint32_t np_compat_manager_tools_max(void);
 // Absolute path to the directory of the first tool in the app's list, or NULL.
 const char *np_compat_tool_dir(void);
 
-// True when the launch command runs a NotProton compatibility tool.
+// True when the launch command runs any compatibility tool.
 int np_compat_runs_tool(const char *cmd);
 
 // True when the app is set to run with a NotProton compatibility tool.
 int np_compat_app_runs_tool(uint32_t appid);
+
+// True when the app's tool is a folder directly in compatibilitytools.d.
+int np_compat_app_runs_any_tool(uint32_t appid);
 
 // NULL when the app doesn't have a Steam Play compatibility tool.
 const char *np_compat_app_tool_dir(uint32_t appid);

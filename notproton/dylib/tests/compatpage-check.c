@@ -31,6 +31,9 @@ size_t np_compat_tool_builds(const char **names, const char **builds, const char
 }
 void np_webpatch_set_tool_builds(const char *const *names, const char *const *builds,
                                  const char *const *archs, size_t count) {}
+size_t np_compat_tool_flavors(const char **names, const char **flavors, size_t max) { return 0; }
+void np_webpatch_set_tool_flavors(const char *const *names, const char *const *flavors,
+                                  size_t count) {}
 
 static int g_shape;
 int np_webpatch_has_shape(const uint8_t *src, size_t len) { return g_shape; }
@@ -135,6 +138,22 @@ int main(void) {
           "a build's own set goes with it");
     check(!g_pub[1].override, "a build without its own set gets none");
     check(g_pub[2].override && g_pub[2].override[0] == '\0', "an empty own set stays empty, not none");
+    check(!g_pub[0].d3dmetal && g_pub[1].d3dmetal && g_pub[2].d3dmetal,
+          "Rosetta builds have D3DMetal, a FEX runner without an arm64 one does not");
+    char dll[PATH_MAX];
+    snprintf(dll, sizeof dll, "mkdir -p '%s/runners/crossover-26.1/CrossOver/lib/apple_gptk/wine/aarch64-windows'"
+             " && : > '%s/runners/crossover-26.1/CrossOver/lib/apple_gptk/wine/aarch64-windows/d3d11.dll'",
+             g_dir, g_dir);
+    system(dll);
+    publish();
+    check(g_pub[0].d3dmetal, "a FEX runner that ships an arm64 D3DMetal has it");
+    check(!g_pub[0].crossarch && !g_pub[1].crossarch, "no runner has CrossArch until it ships it");
+    snprintf(dll, sizeof dll, "mkdir -p '%s/runners/crossover-26.1/CrossOver/lib/apple_crossarchitecture/wine/aarch64-windows'"
+             " && : > '%s/runners/crossover-26.1/CrossOver/lib/apple_crossarchitecture/wine/aarch64-windows/"
+             "libcrossarchitecture.dll'", g_dir, g_dir);
+    system(dll);
+    publish();
+    check(g_pub[0].crossarch && !g_pub[1].crossarch, "a FEX runner that ships CrossArch has it, Rosetta never does");
 
     lock_file("defaults-fex");
     publish();

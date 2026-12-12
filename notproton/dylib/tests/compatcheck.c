@@ -34,24 +34,32 @@ int np_log_first_hit(const void *anchor, unsigned long tag) {
     return 1;
 }
 
+static const char *home_override;
+
 const char *np_home_dir(void) {
     if (atomic_fetch_add(&home_calls, 1) == 0) {
         usleep(50000);
         atomic_store(&home_ready, 1);
     }
-    return "/nonexistent";
+    return home_override ? home_override : "/nonexistent";
 }
+
+static uintptr_t stub_text, stub_vptr;
+static size_t    stub_text_size;
 
 int np_get_section_containing(const struct mach_header_64 *mh, intptr_t slide,
                               uintptr_t addr, uintptr_t *out_base, size_t *out_size) {
-    (void)mh; (void)slide; (void)addr; (void)out_base; (void)out_size;
-    return -1;
+    (void)mh; (void)slide; (void)addr;
+    if (!stub_text) return -1;
+    *out_base = stub_text;
+    *out_size = stub_text_size;
+    return 0;
 }
 
 uintptr_t np_rtti_vptr(const struct mach_header_64 *mh, intptr_t slide,
                        uintptr_t text_base, size_t text_size, const char *type_name) {
     (void)mh; (void)slide; (void)text_base; (void)text_size; (void)type_name;
-    return 0;
+    return stub_vptr;
 }
 
 static int failures;
@@ -176,6 +184,10 @@ static void probe_cases(void) {
     check(np_compat_tool_stride() == COMPAT_TOOL_STRIDE, "an unshifted entry keeps its stride");
 
     g_tool_shift = 0;
+    check(np_compat_probe_tool_layout(build_gate(0x58, 0x50), 0) == 0 && g_tool_shift == 0,
+          "fields that moved down are refused");
+
+    g_tool_shift = 0;
     check(np_compat_probe_tool_layout(build_gate(0x68, 0x60), 0) == 1,
           "a client that grew the entry by 8 probes clean");
     check(np_compat_tool_off(COMPAT_TOOL_APPID_OFF) == 0x68, "appid follows the shift");
@@ -224,6 +236,71 @@ static void oslist_cases(void) {
           "the oslist pair is read by offset rather than by load order");
 }
 
+static const uint32_t yld_release[] = {
+    0xd10243ff, 0xa9036ffc, 0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4, 0xa9087bfd, 0x910203fd,
+    0xaa0103f4, 0xaa0003f3, 0xf0007fe8, 0xf9401508, 0xb9400108, 0x340000e8, 0x900077c0, 0x91140c00,
+    0x9100a3e2, 0x52800081, 0x9430d72a, 0x14000002, 0xd2800000, 0xaa1403f5, 0xf8440ea8, 0xf90017e0,
+};
+static const uint32_t yld_beta[] = {
+    0xd10243ff, 0xa9036ffc, 0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4, 0xa9087bfd, 0x910203fd,
+    0xaa0103f4, 0xaa0003f3, 0xb0008208, 0xf9429d08, 0xb9400108, 0x340000e8, 0xd00079a0, 0x913b3400,
+    0x9100a3e2, 0x52800081, 0x9431a16b, 0x14000002, 0xd2800000, 0xaa1403f5, 0xf8448ea8, 0xf90017e0,
+};
+static uint32_t yld_code[64];
+
+static uintptr_t yld_from(const uint32_t *words, size_t n) {
+    for (int i = 0; i < 64; i++) yld_code[i] = NOP;
+    memcpy(yld_code, words, n * sizeof(*words));
+    return (uintptr_t)yld_code;
+}
+
+static void head_shift_cases(void) {
+    g_tool_shift = 8;
+    g_head_shift = 0;
+    check(np_compat_probe_head_shift(yld_from(yld_release, 24)) == 1 && g_head_shift == 0,
+          "a client with the name at +0x40 keeps the head in place");
+    check(np_compat_tool_off(COMPAT_TOOL_NAME_OFF) == 0x40, "the name stays at +0x40");
+
+    g_tool_shift = 16;
+    check(np_compat_probe_head_shift(yld_from(yld_beta, 24)) == 1 && g_head_shift == 8,
+          "a client that loads the name from +0x48 moves the head by 8");
+    check(np_compat_tool_off(COMPAT_TOOL_NAME_OFF) == 0x48, "the name follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_GATE_FLAGS_OFF) == 0x2c, "the gate flags follow the head");
+    check(np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF) == 0x30, "the no-app flag follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF) == 0x40, "the priority follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF) == 0x58, "the display name follows the head");
+    check(np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF) == 0x68, "install keeps the tail shift");
+    check(np_compat_tool_off(0x20) == 0x20, "a field ahead of the head stays");
+
+    g_tool_shift = 0;
+    g_head_shift = 0;
+    check(np_compat_probe_head_shift(yld_from(yld_beta, 24)) == 0 && g_head_shift == 0,
+          "a head that moved further than the tail is refused");
+
+    g_tool_shift = 16;
+    check(np_compat_probe_head_shift(yld_from(yld_beta, 21)) == 0 && g_head_shift == 0,
+          "no name load is refused");
+    check(np_compat_probe_head_shift(0) == 0, "no function is refused");
+    g_tool_shift = 0;
+}
+
+static void unreadable_name_cases(void) {
+    static uint8_t mgr[0x400];
+    uint8_t *entries = calloc(2, np_compat_tool_stride());
+    *(uint8_t **)(mgr + COMPAT_MANAGER_TOOL_ARRAY_OFF) = entries;
+    *(uint32_t *)(mgr + COMPAT_MANAGER_TOOL_COUNT_OFF) = 2;
+    *(const char **)(entries + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = "notproton";
+    *(uint64_t *)(entries + np_compat_tool_stride() + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) =
+        0x7600000000ULL;
+    g_layout_bad = 0;
+    g_checked_array = NULL;
+    check(find_tool(mgr, "notproton") == NULL, "a list with an unreadable name is not walked");
+    check(np_compat_tool_name(entries) == NULL, "and no name is read from it afterwards");
+    g_layout_bad = 0;
+    g_checked_array = NULL;
+    free(entries);
+}
+
 static void enabled_cases(void) {
     g_enabled_off = COMPAT_MANAGER_ENABLED_OFF;
 
@@ -250,9 +327,59 @@ static void enabled_cases(void) {
     check(np_compat_probe_enabled_off(0) == 0, "no function is refused");
 }
 
+static uintptr_t redirected_site;
+static void *redirected_to;
+
+int np_redirect_code(uintptr_t site, void *target, const char *what) {
+    (void)what;
+    redirected_site = site;
+    redirected_to = target;
+    return 1;
+}
+
+static void getter_cases(void) {
+    static uintptr_t vtable[2];
+    static uint8_t manager[0x1000];
+    struct mach_header_64 mh = {0};
+    g_enabled_off = 0x7C0;
+    stub_text = (uintptr_t)code;
+    stub_text_size = sizeof code;
+    stub_vptr = (uintptr_t)vtable;
+
+    for (int i = 0; i < CODE_WORDS; i++) code[i] = NOP;
+    code[0] = ldrb(0, 0x7C8, 0);
+    code[1] = 0xD65F03C0u;
+    vtable[0] = (uintptr_t)code;
+    redirected_site = 0;
+    check(np_compat_bind_manager(&mh, 0, (uintptr_t)code) == 0 && !redirected_site,
+          "a first virtual reading some other byte is left alone");
+
+    vtable[0] = (uintptr_t)code + sizeof code;
+    check(np_compat_bind_manager(&mh, 0, (uintptr_t)code) == 0,
+          "a first virtual outside the code is left alone");
+
+    code[0] = ldrb(0, 0x7C0, 0);
+    vtable[0] = (uintptr_t)code;
+    check(np_compat_bind_manager(&mh, 0, (uintptr_t)code) == 1 && redirected_site == (uintptr_t)code
+          && vtable[0] == (uintptr_t)code,
+          "the bare flag read is redirected and the vtable is left as it is");
+    memcpy(manager, &stub_vptr, sizeof stub_vptr);
+    check(np_compat_is_manager(manager) && !np_compat_is_manager(code),
+          "only an object with the manager's vtable counts as the manager");
+    check(((uint64_t (*)(void *))redirected_to)(manager) == 1 && manager[0x7C0] == 1,
+          "the replacement says yes and sets the flag");
+    static uint8_t other[0x1000];
+    other[0x7C0] = 0;
+    check(((uint64_t (*)(void *))redirected_to)(other) == 0 && other[0x7C0] == 0,
+          "another object reaching the same code reads its own byte and is not written");
+
+    stub_text = stub_vptr = 0;
+    g_enabled_off = COMPAT_MANAGER_ENABLED_OFF;
+}
+
 // A manager holding `count` entries, the one at `named_slot` carrying the tool name.
 static uint8_t manager[0x400];
-static uint8_t entries[(COMPAT_MANAGER_TOOLS_HEADROOM + 64) * (COMPAT_TOOL_STRIDE + 64)];
+static uint8_t entries[(COMPAT_MANAGER_TOOLS_HEADROOM + 64) * (COMPAT_TOOL_STRIDE + 256)];
 
 static void *build_manager(uint32_t count, int named_slot) {
     memset(manager, 0, sizeof manager);
@@ -264,6 +391,33 @@ static void *build_manager(uint32_t count, int named_slot) {
         *(const char **)(entry + COMPAT_TOOL_NAME_OFF) = TOOL_DIR_NAME;
     }
     return manager;
+}
+
+static void mac_tool_cases(void) {
+    static const struct { const char *name, *from, *to; } tool[] = {
+        { "fexmac", "macos", "macos" }, { "winwine", "windows", "macos" },
+        { "both", "windows,macos", "macos" }, { "nolist", NULL, NULL },
+        { "back", "macos", "windows" }, { NULL, "macos", "macos" }, { "native", "macos", "macos" },
+    };
+    const char *names[8];
+    void *saved = g_manager;
+    g_manager = NULL;
+    check(np_compat_mac_tools(names, 8) == 0, "no manager has no tools");
+    for (int shift = 0; shift <= 8; shift += 8) {
+        g_tool_shift = shift;
+        g_manager = build_manager(7, -1);
+        for (size_t i = 0; i < 7; i++) {
+            uint8_t *e = entries + i * np_compat_tool_stride();
+            *(const char **)(e + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = tool[i].name;
+            *(const char **)(e + np_compat_tool_off(COMPAT_TOOL_FROM_OSLIST_OFF)) = tool[i].from;
+            *(const char **)(e + np_compat_tool_off(COMPAT_TOOL_TO_OSLIST_OFF)) = tool[i].to;
+        }
+        check(np_compat_mac_tools(names, 8) == 2 && strcmp(names[0], "fexmac") == 0
+              && strcmp(names[1], "native") == 0, "only tools with the expected OS lists are returned");
+        check(np_compat_mac_tools(names, 1) == 1, "returns no more names than requested");
+    }
+    g_tool_shift = 0;
+    g_manager = saved;
 }
 
 static void manager_cases(void) {
@@ -375,7 +529,7 @@ static void registration_case(int shift, int mode) {
 }
 
 static void registration_cases(void) {
-    const int shifts[] = {0, 8, 64};
+    const int shifts[] = {0, 8, 64, 128};
     for (size_t i = 0; i < sizeof(shifts) / sizeof(*shifts); i++) {
         for (int mode = 0; mode < 7; mode++) {
             fflush(NULL);
@@ -471,6 +625,38 @@ static void put_file(const char *path, const char *text) {
     fclose(f);
 }
 
+static void native_tool_cases(void) {
+    static const char home[] = "out/compatcheck-native-home";
+
+    if (system("rm -rf out/compatcheck-native-home && mkdir -p "
+               "'out/compatcheck-native-home/Library/Application Support/Steam'") != 0) {
+        check(0, "the native tool fixture can be made");
+        return;
+    }
+    home_override = home;
+    g_tool_list_present = 0;
+    g_tool_count = 0;
+
+    check(np_compat_ensure_tool_manifest() == 0, "the manifest pass succeeds with no tool list");
+
+    char p[640];
+    snprintf(p, sizeof(p), "%s/Library/Application Support/Steam/compatibilitytools.d/np-native/run", home);
+    check(access(p, X_OK) == 0, "and installs the native tool's shim anyway, executable");
+
+    snprintf(p, sizeof(p),
+             "%s/Library/Application Support/Steam/compatibilitytools.d/np-native/compatibilitytool.vdf", home);
+    FILE *f = fopen(p, "r");
+    char vdf[1024] = "";
+    if (f) { vdf[fread(vdf, 1, sizeof(vdf) - 1, f)] = 0; fclose(f); }
+    check(strstr(vdf, "\"from_oslist\" \"macos\"") != NULL,
+          "declaring macos, which is what puts it on a mac build's dropdown");
+
+    snprintf(p, sizeof(p), "%s/Library/Application Support/Steam/compatibilitytools.d/np-native/build", home);
+    check(access(p, F_OK) != 0, "and no build file, so it is never adopted as a runner");
+
+    home_override = NULL;
+}
+
 static void adopted_tool_cases(void) {
     static const char list[] = "out/compatcheck-adopt-list";
     static const char root[] = "out/compatcheck-adopt";
@@ -486,6 +672,7 @@ static void adopted_tool_cases(void) {
         { "nonl",           "26.3.0.39832",            NULL,        1 },
         { "crlf",           "26.3.0.39832\r\n",        NULL,        1 },
         { "arcfexn",        "27.0.0.40921-fex\n",      "rosetta",   1 },
+        { "np-native",      NULL,                      "native\n",  1 },
     };
     if (system("rm -rf out/compatcheck-adopt") != 0 || mkdir(root, 0755) != 0) {
         check(0, "the adopted tool fixture can be made");
@@ -514,7 +701,6 @@ static void adopted_tool_cases(void) {
     check(np_compat_load_tool_list(list, root) == 2, "the adopted tool list loads");
     check(np_compat_adopt_tools(root) == 4,
           "only a tool with a compatibilitytool.vdf and a build file naming a listed build is adopted");
-
     const char *names[8], *builds[8], *archs[8];
     size_t n = np_compat_tool_builds(names, builds, archs, 8);
     check(n == 6 && strcmp(names[0], "notproton") == 0 && strcmp(names[1], "notproton-26.3") == 0,
@@ -535,6 +721,11 @@ static void adopted_tool_cases(void) {
     check(arcfexr, "a flavor file is honoured the way the run script reads it");
     check(!unread, "a build file the run script's read would come up empty on is not adopted");
     check(arcfexn, "a flavor file the run script's read would come up empty on is ignored");
+
+    const char *fnames[16], *flavors[16];
+    size_t fn = np_compat_tool_flavors(fnames, flavors, 16);
+    check(fn > 0 && strcmp(fnames[fn - 1], "np-native") == 0 && strcmp(flavors[fn - 1], "native") == 0,
+          "the panel learns the native tool's flavor");
 
     const char *fex[4] = { NULL, NULL, NULL, NULL };
     check(np_compat_fex_tools(fex, 4) == 3 && strcmp(fex[0], "notproton") == 0
@@ -561,14 +752,19 @@ static void tool_launch_cases(void) {
         "'/tools/compatibilitytools.d/notproton-fex-rosetta/.'/run run ",
         "'/tools/compatibilitytools.d/notproton'/run waitforexitandrun  '/g/game.exe'",
         "'/Volumes/Ext/Steam/compatibilitytools.d/notproton/.'/run waitforexitandrun '/g/game.exe'",
+        "'/tools/compatibilitytools.d/proton-other/.'/run waitforexitandrun '/g/game.exe'",
+        "WINEMSYNC=1 '/tools/compatibilitytools.d/fexmac/.'/run waitforexitandrun '/g/hl2.sh' -game hl2",
+        "'/tools/compatibilitytools.d/notproton'/other '/g/game.exe'",
+        "'/tools/compatibilitytools.d/native/.'/native_run",
     };
     static const char *native[] = {
         "'/g/Game.app' -windowed",
         "'/g/Game.app/Contents/MacOS/Game'",
-        "'/tools/compatibilitytools.d/proton-other/.'/run waitforexitandrun '/g/game.exe'",
         "'/tools/compatibilitytools.d/notproton/Game' -x",
         "'/tools/compatibilitytools.d/notproton/sub/.'/run waitforexitandrun '/g/game.exe'",
-        "'/tools/compatibilitytools.d/notproton'/other '/g/game.exe'",
+        "'/tools/compatibilitytools.d/.'/run waitforexitandrun '/g/game.exe'",
+        "'/tools/compatibilitytools.d/fexmac/.'/ '/g/game.exe'",
+        "'/g/compatibilitytools.d/Game.app'",
         "",
     };
     for (size_t i = 0; i < sizeof(tool) / sizeof(tool[0]); i++)
@@ -576,6 +772,44 @@ static void tool_launch_cases(void) {
     for (size_t i = 0; i < sizeof(native) / sizeof(native[0]); i++)
         check(!np_compat_runs_tool(native[i]), native[i]);
     check(!np_compat_runs_tool(NULL), "no command line is no tool launch");
+}
+
+static uint8_t *g_app_tool;
+
+static void *stub_tool_for_app(void *mgr, uint32_t appid) {
+    (void)mgr;
+    return appid == 7 ? g_app_tool : NULL;
+}
+
+static void app_tool_cases(void) {
+    static const struct { const char *dir; int want; } dirs[] = {
+        { "/t/compatibilitytools.d/notproton", 1 },
+        { "/t/compatibilitytools.d/fexmac", 1 },
+        { "/t/compatibilitytools.d/np-native/", 1 },
+        { "/t/compatibilitytools.d/proton-other/.", 1 },
+        { "/t/steamapps/common/Proton 9.0", 0 },
+        { "/t/compatibilitytools.d/fexmac/sub", 0 },
+        { "/t/compatibilitytools.d/", 0 },
+        { NULL, 0 },
+    };
+    void *saved = g_manager;
+    g_manager = build_manager(1, -1);
+    g_app_tool = entries;
+    np_compat_set_find_tool_fn((uintptr_t)stub_tool_for_app);
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        *(const char **)(entries + np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF)) = dirs[i].dir;
+        check(np_compat_app_runs_any_tool(7) == dirs[i].want, dirs[i].dir ? dirs[i].dir : "no install folder");
+        if (dirs[i].dir) {
+            char cmd[256];
+            size_t len = strlen(dirs[i].dir);
+            while (len && (dirs[i].dir[len - 1] == '/' || dirs[i].dir[len - 1] == '.')) len--;
+            snprintf(cmd, sizeof cmd, "'%.*s/.'/run waitforexitandrun '/g/game.exe'", (int)len, dirs[i].dir);
+            check(np_compat_runs_tool(cmd) == dirs[i].want, "its launch gets the shell exactly when its arguments are doubled");
+        }
+    }
+    check(!np_compat_app_runs_any_tool(8), "an app with no tool has nothing doubled");
+    np_compat_set_find_tool_fn(0);
+    g_manager = saved;
 }
 
 static int put(const char *dir, const char *name, const char *text) {
@@ -911,12 +1145,18 @@ int main(void) {
     concurrent_fallback_cases();
     probe_cases();
     oslist_cases();
+    head_shift_cases();
+    unreadable_name_cases();
     enabled_cases();
+    getter_cases();
     manager_cases();
+    mac_tool_cases();
     registration_cases();
     tool_list_cases();
     adopted_tool_cases();
+    native_tool_cases();
     tool_launch_cases();
+    app_tool_cases();
     stale_tool_cases();
     installed_fn_cases();
     shortcut_probe_cases();

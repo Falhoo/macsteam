@@ -112,6 +112,12 @@ for pair in '.hack//G.U. Last Recode|hackG.U. Last Recode' '...|Steam Game' '//|
   np_game_names
   is "name [${pair%%|*}]" "${pair#*|}" "$bundle_name"
 done
+game_name=$(printf '語%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 \
+  31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70)
+np_game_names
+is "a long name is cut on a character" "180" "$(printf '%s' "$bundle_name" | wc -c | tr -d ' ')"
+if mkdir "$T/$bundle_name.app" 2>/dev/null; then ok "and makes a folder"; else bad "and makes a folder" "created" "refused"; fi
+is "the Dock name stays whole" "$game_name" "$game_name_xml"
 
 echo "== first launch =="
 build "Game"
@@ -298,6 +304,28 @@ is "icon key set" "  <key>CFBundleIconFile</key><string>game</string>" "$icon_ar
 is "bundle gets the artwork" "game art" "$(cat "$loader_res/game.icns")"
 is "artwork cached with the launcher" "game art" "$(cat "$loader_root/game.icns")"
 is "artwork built" "icon built from $T/steam/appcache/librarycache/100/abc123.jpg" "$(cat "$log")"
+rm "$T/steam/appcache/appinfo.vdf"
+mkdir "$T/steam/appcache/appinfo"
+printf '#!/bin/sh\nprintf "name=%%s\\n" "$1"\n' > "$np_support/appinfo"
+read_app_meta
+is "shard folder without appinfo.vdf" "$T/steam/appcache/appinfo" "$meta_name"
+printf '#!/bin/sh\n[ "$1" = --shortcut ] && printf "name=%%s\\n" "$2"\n' > "$np_support/appinfo"
+app_id=2612745101
+read_app_meta
+is "a shortcut is named from userdata" "$T/steam/userdata" "$meta_name"
+app_id=100
+read_app_meta
+is "a Steam app never asks for a shortcut name" "" "$meta_name"
+printf '#!/bin/sh\n[ "$1" = --shortcut ] && printf "name=%%s\\n" "$#:${4-}"\n' > "$np_support/appinfo"
+app_id=2612745101
+SteamUser="some one" read_app_meta
+is "the logged-in account goes along" "4:some one" "$meta_name"
+unset SteamUser
+read_app_meta
+is "no login, no account argument" "3:" "$meta_name"
+app_id=100
+printf '#!/bin/sh\nprintf "icon=abc123\\n"\n' > "$np_support/appinfo"
+read_app_meta
 rm -f "$iconmaker" "$loader_res/game.icns"
 : > "$log"
 eval "$icon_lines"
@@ -668,6 +696,83 @@ for args in "abc /x" "700 relative" "700 $T/untile/missing"; do
   # shellcheck disable=SC2086
   if (set -- $args; game_untile 27.1 "$@") 2>/dev/null; then bad "untile bad arguments [$args]" "exit 1" "exit 0"; else ok "untile bad arguments [$args]"; fi
 done
+
+echo "== game mode =="
+game_mode_lines=$(sed -n '/^game_mode_app=\${game_runner:+\$game_app}$/,/^fi$/p' "$SRC")
+[ -n "$game_mode_lines" ] || { echo "FAIL: game mode code not found"; exit 1; }
+game_mode() (
+  game_runner=$1 loader_root="$T/gm" game_app="$T/gm/wine.app" loader_app="$T/gm/Game.app" log="$T/gm/log"
+  # shellcheck disable=SC2329
+  np_game_mode() { [ ! -f "$T/gm/broken" ] || return 1; echo "$2 ${1##*/}" >> "$T/gm/set"; }
+  eval "$game_mode_lines"
+)
+gm() {
+  [ ! -f "$T/gm/set" ] || tr '\n' ',' < "$T/gm/set"
+  [ ! -f "$T/gm/.game-mode-off" ] || sed 's|.*/||' "$T/gm/.game-mode-off" | tr '\n' ' '
+}
+mkdir -p "$T/gm/wine.app" "$T/gm/Game.app"
+game_mode runner
+is "game mode left alone" "" "$(gm)"
+(export NOTPROTON_GAME_MODE=1; game_mode runner)
+is "game mode 1 leaves it alone" "" "$(gm)"
+(export NOTPROTON_GAME_MODE=0; game_mode runner)
+is "game mode off on the runner" "off wine.app,wine.app " "$(gm)"
+is "game mode off is logged" "1" "$(grep -c 'game mode turned off by NOTPROTON_GAME_MODE' "$T/gm/log")"
+(export NOTPROTON_GAME_MODE=0; game_mode runner)
+is "game mode off again is noted once" "off wine.app,off wine.app,wine.app " "$(gm)"
+rm -f "$T/gm/set"
+game_mode runner
+is "game mode back on" "on wine.app," "$(gm)"
+game_mode runner
+is "game mode not set twice" "on wine.app," "$(gm)"
+rm -f "$T/gm/set"
+(export NOTPROTON_GAME_MODE=0; game_mode runner)
+(export NOTPROTON_GAME_MODE=0; game_mode "")
+is "own WINEDLLPATH game mode off" "off wine.app,off Game.app,wine.app Game.app " "$(gm)"
+rm -f "$T/gm/set"
+game_mode ""
+is "both bundles back on" "on wine.app,on Game.app," "$(gm)"
+rm -f "$T/gm/set"
+(export NOTPROTON_GAME_MODE=0; game_mode runner)
+rm -f "$T/gm/set"
+rmdir "$T/gm/wine.app"
+game_mode ""
+is "missing bundle waits" "wine.app " "$(gm)"
+mkdir "$T/gm/wine.app"
+: > "$T/gm/broken"
+game_mode runner
+is "failed switch back is kept" "wine.app " "$(gm)"
+rm -f "$T/gm/broken"
+game_mode runner
+is "switch back retried" "on wine.app," "$(gm)"
+rm -f "$T/gm/set"
+: > "$T/gm/broken"
+(export NOTPROTON_GAME_MODE=0; game_mode runner)
+is "failed switch off is not noted" "" "$(gm)"
+rm -f "$T/gm/broken"
+
+echo "== game exec =="
+game_exec=$(sed -n '/^  (unset WINEDLLPATH WINELOADER$/,/^   exec "\$@") \\$/p' "$SRC" | sed '$s/ \\$//')
+[ -n "$game_exec" ] || { echo "FAIL: game exec code not found"; exit 1; }
+game_app="$T/exec/wine.app"
+mkdir -p "$game_app/Contents/MacOS"
+printf '#!/bin/sh\nprintf "%%s|%%s" "$*" "${FOO-}" > "%s/exec/ran"\n' "$T" > "$game_app/Contents/MacOS/wine"
+chmod +x "$game_app/Contents/MacOS/wine"
+ownlaunch="$T/exec/ownlaunch"
+printf '#!/bin/sh\nprintf "%%s" "$*" > "%s/exec/own"\nwhile [ "${1#/}" = "$1" ]; do case "$1" in (DYLD_*) ;; (*) export "$1" ;; esac; shift; done\nexec "$@"\n' "$T" > "$ownlaunch"
+run_game() (
+  shim_exe="C:\\shim.exe" inserts="$1" np_feat_envs="" np_env_names="FOO" NOTPROTON_ENV_FOO=bar
+  shift
+  rm -f "$T/exec/ran" "$T/exec/own"
+  eval "$game_exec"
+  wait
+  printf '%s#%s' "$(cat "$T/exec/ran" 2>/dev/null)" "$(cat "$T/exec/own" 2>/dev/null)"
+)
+is "no ownlaunch, the game runs as before" "C:\\shim.exe game.exe|bar#" "$(run_game "" game.exe)"
+chmod +x "$ownlaunch"
+is "ownlaunch gets the insert and the launch options as arguments" \
+   "C:\\shim.exe game.exe|bar#DYLD_INSERT_LIBRARIES=/s.dylib FOO=bar $game_app/Contents/MacOS/wine C:\\shim.exe game.exe" \
+   "$(run_game /s.dylib game.exe)"
 
 [ "$fails" -eq 0 ] || { echo "launchercheck: $fails failed"; exit 1; }
 echo "launchercheck: all passed"

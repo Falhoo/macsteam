@@ -5,19 +5,23 @@
 int   np_log_level = 0;
 FILE *np_log_file  = NULL;
 
-static int rebind_rc = -1;
+static int redirect_ok = -1;
 
-int np_rebind_import(const struct mach_header_64 *mh, intptr_t slide,
-                     const char *symbol, void *replacement) {
-    (void)mh; (void)slide; (void)symbol; (void)replacement;
-    return rebind_rc;
+int np_redirect_import(const struct mach_header_64 *mh, intptr_t slide, const char *symbol,
+                       void *target, void **original, int direct_ok) {
+    (void)mh; (void)slide; (void)target; (void)direct_ok;
+    if (redirect_ok > 0) *original = dlsym(RTLD_DEFAULT, symbol);
+    return redirect_ok;
 }
 
 int fake_parse_shell(const char *cmd, void *argv, int max, const char **rest)
     __asm__("_" NP_PARSE_SYM_POSIX);
 
+static char parsed[1024];
+
 int fake_parse_shell(const char *cmd, void *argv, int max, const char **rest) {
-    (void)cmd; (void)argv; (void)max; (void)rest;
+    (void)argv; (void)max; (void)rest;
+    snprintf(parsed, sizeof parsed, "%s", cmd);
     return 0;
 }
 
@@ -37,9 +41,19 @@ int np_compat_runs_tool(const char *cmd) {
 
 static int app_tool = 1;
 
-int np_compat_app_runs_tool(uint32_t appid) {
+int np_compat_app_runs_any_tool(uint32_t appid) {
     (void)appid;
     return app_tool;
+}
+
+static const char *picked_args;
+
+char *np_pluginlaunch_take(const char *cmd) {
+    if (!picked_args) return NULL;
+    char *out = malloc(strlen(cmd) + strlen(picked_args) + 2);
+    sprintf(out, "%s %s", cmd, picked_args);
+    picked_args = NULL;
+    return out;
 }
 
 void *Plat_Realloc(void *p, size_t size) {
@@ -196,6 +210,28 @@ int main(void) {
     }
     free(got);
 
+    printf("== a choice picked in Steam's launch picker joins the launch it was picked for ==\n");
+    orig_parse_shell = fake_parse_shell;
+    picked_args      = "--game=a";
+    np_hook_parse_shell("A=1 /g/launcher.exe", NULL, -1, NULL);
+    if (strcmp(parsed, "/bin/sh -c 'A=1 /g/launcher.exe --game=a'") != 0 || picked_args) {
+        printf("FAIL the pick did not reach the shell: %s\n", parsed);
+        failures++;
+    } else {
+        printf("  ok    the picked arguments reach the shell with the command\n");
+    }
+    compat_tool = 0;
+    picked_args = "--game=a";
+    np_hook_parse_shell("'/g/Game.app'", NULL, -1, NULL);
+    if (strcmp(parsed, "'/g/Game.app'") != 0 || !picked_args) {
+        printf("FAIL a native launch used up the pick: %s\n", parsed);
+        failures++;
+    } else {
+        printf("  ok    a native launch leaves the pick for its own launch\n");
+    }
+    compat_tool = 1;
+    picked_args = NULL;
+
     printf("== an app's own arguments reach the game with their backslashes ==\n");
     orig_vr_support  = (void *)fake_vr_support;
     np_shell_wrapped = 1;
@@ -219,33 +255,27 @@ int main(void) {
     keeps("--cwd client_pc\\root\\bin\\pc", "--cwd client_pc\\root\\bin\\pc", NULL);
     np_shell_wrapped = 1;
 
-    // A rebound import needs no hook of its own; with no import slot the parser is
-    // patched at the address dlsym gives, which is the December client's shape.
-    printf("== without an import slot the parser itself is hooked ==\n");
-    int rcs[] = { -1, 0, 1, 2 };
+    printf("== the shell is used only when the import was redirected ==\n");
+    int rcs[] = { 0, 1 };
     for (size_t i = 0; i < sizeof(rcs) / sizeof(rcs[0]); i++) {
-        rebind_rc = rcs[i];
-        g_hooks[1].address = 0;
-        np_shell_wrapped   = -1;
+        redirect_ok        = rcs[i];
+        np_shell_wrapped = -1;
         np_hooks_launch_install(NULL, 0);
-        int expected_hooks = rcs[i] > 0 ? 1 : 2;
-        int hooked_at_addr = g_hooks[1].address != 0;
-        if (np_shell_wrapped != 1 || np_hooks_launch_count() != expected_hooks
-            || hooked_at_addr != (rcs[i] <= 0)) {
-            printf("FAIL rebind rc=%d left np_shell_wrapped=%d, %d hook(s), address=%d\n",
-                   rcs[i], np_shell_wrapped, np_hooks_launch_count(), hooked_at_addr);
+        if (np_shell_wrapped != (rcs[i] > 0)
+            || np_hooks_launch_count() != (rcs[i] > 0 ? 1 : 0)) {
+            printf("FAIL redirect %d left np_shell_wrapped=%d, %d hook(s)\n",
+                   rcs[i], np_shell_wrapped, np_hooks_launch_count());
             failures++;
         } else {
-            printf("  ok    rebind rc=%d, wrapped=%d, %d hook(s), hooked at address=%d\n",
-                   rcs[i], np_shell_wrapped, np_hooks_launch_count(), hooked_at_addr);
+            printf("  ok    redirect %d, wrapped=%d, %d hook(s)\n",
+                   rcs[i], np_shell_wrapped, np_hooks_launch_count());
         }
     }
 
     printf("== NOTPROTON_DISABLE=launch turns off the shell and the backslash hook ==\n");
-    rebind_rc          = 1;
-    np_shell_wrapped   = 0;
-    g_hooks[1].address = 0;
-    launch_disabled    = 1;
+    redirect_ok        = 1;
+    np_shell_wrapped = 0;
+    launch_disabled  = 1;
     np_hooks_launch_install(NULL, 0);
     launch_disabled  = 0;
     if (np_shell_wrapped || np_hooks_launch_count() != 0) {

@@ -309,15 +309,19 @@ struct StatusView: View {
                         .transition(.opacity)
                     }
                     updateBlockRow(snapshot.updateBlocked)
-                    StatusRow(
-                        title: String(localized: "Controller permission"),
-                        value: String(localized: "Clear Steam's controller permission so macOS asks for it again."),
-                        action: StatusAction(
-                            label: String(localized: "Reset"),
-                            isEnabled: status.isIdle
-                        ) { Task { await status.resetControllerPermission() } }
-                    )
                 }
+                StatusRow(
+                    title: String(localized: "Enable support for Rumble/Haptics when using Steam Input"),
+                    toggle: rumble
+                )
+                .disabled(!status.isIdle)
+                StatusRow(
+                    title: String(localized: "Reset Steam's macOS Privacy & Security permissions (Needed for Steam Input/Remote Play)"),
+                    action: StatusAction(
+                        label: String(localized: "Reset"),
+                        isEnabled: status.isIdle
+                    ) { Task { await status.resetSteamPermissions() } }
+                )
             }
 
             VStack(alignment: .trailing, spacing: 12) {
@@ -535,6 +539,13 @@ struct StatusView: View {
         )
         .disabled(!status.isIdle)
         .help("Steam client updates may break NotProton.")
+    }
+
+    private var rumble: Binding<Bool> {
+        Binding(
+            get: { status.snapshot?.rumbleEnabled ?? true },
+            set: { wanted in Task { await status.setRumble(wanted) } }
+        )
     }
 
     private var blockUpdates: Binding<Bool> {
@@ -760,28 +771,23 @@ struct StatusView: View {
             }
         } else {
             GlassSection(title: String(localized: "NotProton Components")) {
-                DividedRows { missingComponents(payload) }
+                DividedRows {
+                    if !payload.missing.isEmpty || !payload.missingHelpers.isEmpty {
+                        let names = (payload.missing.map(\.path) + payload.missingHelpers).joined(separator: ", ")
+                        StatusRow(
+                            title: String(localized: "Missing."),
+                            value: names,
+                            tone: .bad,
+                            action: payload.missing.contains(where: { $0.origin.isFetchable })
+                                ? fetchAction() : nil
+                        )
+                    }
+                    if payload.signatureDatabase == nil {
+                        StatusRow(title: String(localized: "Signature database"), value: String(localized: "Missing."), tone: .bad)
+                    }
+                }
             }
         }
     }
 
-    @ViewBuilder
-    private func missingComponents(_ payload: PayloadState) -> some View {
-        if !payload.missing.isEmpty {
-            let names = payload.missing.map(\.path).joined(separator: ", ")
-            StatusRow(
-                title: String(localized: "Missing."),
-                value: names,
-                tone: .bad,
-                action: payload.missing.contains(where: { $0.origin.isFetchable })
-                    ? fetchAction() : nil
-            )
-        }
-        if !payload.overlayShimPresent {
-            StatusRow(title: String(localized: "Overlay shim"), value: String(localized: "Missing."), tone: .bad)
-        }
-        if payload.signatureDatabase == nil {
-            StatusRow(title: String(localized: "Signature database"), value: String(localized: "Missing."), tone: .bad)
-        }
-    }
 }

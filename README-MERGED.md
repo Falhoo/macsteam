@@ -125,7 +125,7 @@ macSteam (this folder): `macsteam-app/Package.swift`, `main.swift`, `AppDelegate
 `UpdaterManager.swift`, new `build.sh` (replaces `make_app.sh`). Ignore `Macsteam.xcodeproj` / `project.yml`;
 use `build.sh`.
 
-NotProton (`patches/notproton-1.2.6.patch`, applied by `build.sh`): turned from a stand-alone app into a
+NotProton (`patches/notproton-<version>.patch`, applied by `build.sh`; the runner also takes `patches/notproton-run-onlinefix.patch`): turned from a stand-alone app into a
 library, added a small `Embed.swift` for macSteam to use, let its installer share Steam's injection list
 with `macsteam.dylib` instead of refusing/overwriting it, and moved its toolbar buttons into the page.
 

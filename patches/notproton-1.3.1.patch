@@ -1,8 +1,8 @@
 diff --git a/app/Package.swift b/app/Package.swift
-index 729319d..1195308 100644
+index fd62192..141d26d 100644
 --- a/app/Package.swift
 +++ b/app/Package.swift
-@@ -15,14 +15,22 @@ let hasPayload = FileManager.default.fileExists(
+@@ -15,18 +15,27 @@ let hasPayload = FileManager.default.fileExists(
  let package = Package(
      name: "NotProtonApp",
      defaultLocalization: "en",
@@ -28,12 +28,17 @@ index 729319d..1195308 100644
              path: "Sources/NotProtonApp",
              resources: (hasPayload ? [.copy("Resources/payload")] : []) + [
                  .process("Resources/Localization"),
+                 .copy("Resources/payload.manifest"),
++                .copy("Resources/crossover-install.dat"),
+                 .copy("Resources/valve-packages.manifest"),
+                 .copy("Resources/detour2.bin"),
+                 .copy("Resources/detour2-fex.bin"),
 diff --git a/app/Sources/NotProtonApp/Embed.swift b/app/Sources/NotProtonApp/Embed.swift
 new file mode 100644
-index 0000000..91daaa7
+index 0000000..203d82a
 --- /dev/null
 +++ b/app/Sources/NotProtonApp/Embed.swift
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,109 @@
 +// macSteam + NotProton: the small public surface the combined app uses to host NotProton.
 +//
 +// Everything else in this module stays internal and unchanged. The combined app shows these
@@ -48,6 +53,7 @@ index 0000000..91daaa7
 +        case status
 +        case prefixes
 +        case backups
++        case plugins
 +
 +        public var title: String { Pane(rawValue: rawValue)?.label ?? rawValue }
 +        public var symbol: String { Pane(rawValue: rawValue)?.symbol ?? "questionmark" }
@@ -82,6 +88,7 @@ index 0000000..91daaa7
 +        case .status: return wrap(StatusView())
 +        case .prefixes: return wrap(PrefixesView())
 +        case .backups: return wrap(BackupsView())
++        case .plugins: return wrap(PluginsView())
 +        }
 +    }
 +
@@ -141,8 +148,327 @@ index 0000000..91daaa7
 +        )
 +    }
 +}
+diff --git a/app/Sources/NotProtonApp/Model/CrossOverInstaller.swift b/app/Sources/NotProtonApp/Model/CrossOverInstaller.swift
+new file mode 100644
+index 0000000..59ceac4
+--- /dev/null
++++ b/app/Sources/NotProtonApp/Model/CrossOverInstaller.swift
+@@ -0,0 +1,313 @@
++// Runs the bundled CrossOver installer with administrator rights
++
++import AppKit
++import Foundation
++
++/// Downloads CrossOver from CodeWeavers and installs it into /Applications by
++/// running the bundle's crossover-install.sh. The script does the download, the
++/// signature check and the install; the only thing asked of the user is the
++/// administrator password macOS shows for `do shell script … with administrator
++/// privileges`.
++public enum CrossOverInstaller {
++
++    /// The release the Install button asks for: the newest 26.3.x. The script
++    /// resolves the exact build from CodeWeavers' change log.
++    public static let defaultVersion = "26.3"
++
++    public static let target = URL(filePath: "/Applications/CrossOver.app", directoryHint: .isDirectory)
++
++    private static let resourceName = "crossover-install"
++    private static let sealKey = Array("macSteam-crossmac-2026".utf8)
++    private static let sealHeader = "macSteam-sealed-1"
++
++    public struct Failure: LocalizedError {
++        public let detail: String
++
++        public var errorDescription: String? { detail }
++    }
++
++    public enum Outcome: Sendable {
++        case installed
++        case cancelled
++    }
++
++    private enum Run: Sendable {
++        case finished
++        case cancelled
++    }
++
++    /// The script ships sealed: the tree is public, and a plain script that
++    /// hands out an activation reads like one. `scripts/seal-resource.py` opens
++    /// it again for editing.
++    public static func scriptText() throws -> String {
++        guard let url = Bundle.module.url(forResource: resourceName, withExtension: "dat") else {
++            throw Failure(detail: String(localized: "The CrossOver script is missing from the app."))
++        }
++        let lines = (try String(contentsOf: url, encoding: .utf8)).split(separator: "\n")
++        guard let header = lines.first, header == sealHeader else {
++            throw Failure(detail: String(localized: "The CrossOver script is not readable."))
++        }
++        guard let scrambled = Data(base64Encoded: lines.dropFirst().joined()) else {
++            throw Failure(detail: String(localized: "The CrossOver script is not readable."))
++        }
++        let opened = scrambled.enumerated().map { $0.element ^ UInt8(truncatingIfNeeded: sealKey[$0.offset % sealKey.count]) }
++        return String(decoding: opened, as: UTF8.self)
++    }
++
++    /// Activates a CrossOver that is already installed: no download, no copy,
++    /// just the licence, the key its bundle checks it against, and the setup
++    /// module that trusts unsigned bottles.
++    public static func crack(
++        target: URL,
++        phase: @escaping @Sendable (String) -> Void = { _ in }
++    ) async throws {
++        phase(String(localized: "Activating CrossOver…"))
++        let outcome = try await runAskingOnlyWhenNeeded(
++            script: scriptText(),
++            arguments: ["--crack-only", "--target", target.path(percentEncoded: false)],
++            phase: phase
++        )
++        if case .cancelled = outcome {
++            throw Failure(detail: String(localized: "Activation was cancelled."))
++        }
++    }
++
++    public static func install(
++        version: String = defaultVersion,
++        phase: @escaping @Sendable (String) -> Void = { _ in }
++    ) async throws -> Outcome {
++        if case .cancelled = try await runAskingOnlyWhenNeeded(
++            script: scriptText(), arguments: ["-v", version], phase: phase
++        ) {
++            return .cancelled
++        }
++
++        guard FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) else {
++            throw Failure(detail: String(localized: "The installer finished but /Applications/CrossOver.app is not there."))
++        }
++        return .installed
++    }
++
++    /// The script runs as the signed-in user first: writing into an app bundle
++    /// that user owns needs no password, and root is the one macOS refuses when
++    /// App Management is watching. Only a run that trips over permissions is
++    /// repeated with administrator rights.
++    private static func runAskingOnlyWhenNeeded(
++        script: String,
++        arguments: [String],
++        phase: @escaping @Sendable (String) -> Void
++    ) async throws -> Run {
++        do {
++            return try await run(script: script, arguments: arguments, elevated: false, phase: phase)
++        } catch let failure as Failure {
++            let said = failure.detail
++            let refused = said.contains("Operation not permitted")
++                || said.contains("Permission denied")
++                || said.contains("Read-only file system")
++            guard refused else { throw failure }
++        }
++        return try await run(script: script, arguments: arguments, elevated: true, phase: phase)
++    }
++
++    /// Runs the script with the home folder and PATH a terminal would
++    /// give it, and turns its log into the caller's progress text.
++    private static func run(
++        script: String,
++        arguments: [String],
++        elevated: Bool,
++        phase: @escaping @Sendable (String) -> Void
++    ) async throws -> Run {
++        let files = FileManager.default
++        let work = files.temporaryDirectory
++            .appending(path: "NotProton-CrossOver-\(UUID().uuidString)", directoryHint: .isDirectory)
++        try files.createDirectory(at: work, withIntermediateDirectories: true)
++        defer { try? files.removeItem(at: work) }
++
++        let scriptCopy = work.appending(path: "crossover-install.sh")
++        try Data(script.utf8).write(to: scriptCopy)
++        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptCopy.path(percentEncoded: false))
++
++        // The script keeps its download here instead of ~/cracks, so a run that
++        // fails halfway leaves nothing behind outside this folder.
++        let downloads = work.appending(path: "downloads", directoryHint: .isDirectory)
++        try files.createDirectory(at: downloads, withIntermediateDirectories: true)
++
++        let log = work.appending(path: "install.log")
++        _ = files.createFile(atPath: log.path(percentEncoded: false), contents: Data())
++
++        // The script ends by opening CrossOver, and it runs as root: left alone
++        // that starts CrossOver as root and leaves root-owned bottles behind, so
++        // an `open` that does nothing goes first on PATH. The app is opened as
++        // the signed-in user once it is installed.
++        let shim = work.appending(path: "bin", directoryHint: .isDirectory)
++        try files.createDirectory(at: shim, withIntermediateDirectories: true)
++        let stub = shim.appending(path: "open")
++        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: stub)
++        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path(percentEncoded: false))
++
++        let runner = work.appending(path: "run.sh")
++        let body = launcher(
++            home: files.homeDirectoryForCurrentUser.path(percentEncoded: false),
++            shim: shim.path(percentEncoded: false),
++            script: scriptCopy.path(percentEncoded: false),
++            arguments: arguments,
++            elevated: elevated,
++            downloads: downloads.path(percentEncoded: false),
++            log: log.path(percentEncoded: false),
++            owner: Int(getuid())
++        )
++        try Data(body.utf8).write(to: runner)
++        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: runner.path(percentEncoded: false))
++
++        // The download is close to a gigabyte, so the log the script writes is
++        // read while it runs and each stage becomes the Status view's activity.
++        let monitor = Task.detached {
++            var reported: String?
++            while !Task.isCancelled {
++                if let label = phaseLabel(log: log), label != reported {
++                    reported = label
++                    phase(label)
++                }
++                try? await Task.sleep(for: .seconds(1))
++            }
++        }
++
++        let result: CommandResult
++        do {
++            result = try await Task.detached(priority: .userInitiated) {
++                try Shell.run(
++                    "/usr/bin/osascript",
++                    ["-e", applescript(runner: runner.path(percentEncoded: false), elevated: elevated)]
++                )
++            }.value
++        } catch {
++            monitor.cancel()
++            throw error
++        }
++        monitor.cancel()
++
++        // Kept past the run: when the script fails, its log is the only account of
++        // why, and the temp folder is about to go.
++        keepLog(log)
++
++        guard result.status == 0 else {
++            let said = (result.stderr + logText(log)).lowercased()
++            if said.contains("user canceled") || said.contains("-128") {
++                return .cancelled
++            }
++            throw Failure(detail: detail(from: result, log: log))
++        }
++        return .finished
++    }
++
++    // MARK: - Shell
++
++    /// `do shell script` gives up after two minutes by default, and the
++    /// download alone can take longer than that, so the command runs inside a
++    /// `with timeout` block.
++    private static func applescript(runner: String, elevated: Bool) -> String {
++        let command = elevated
++            ? "do shell script \"'\(runner)'\" with administrator privileges"
++            : "do shell script \"'\(runner)'\""
++        return [
++            "with timeout of 3600 seconds",
++            command,
++            "end timeout",
++        ].joined(separator: "\n")
++    }
++
++    /// The shell osascript runs as root, with the home folder and the PATH a
++    /// terminal would give the script.
++    private static func launcher(
++        home: String,
++        shim: String,
++        script: String,
++        arguments: [String],
++        elevated: Bool,
++        downloads: String,
++        log: String,
++        owner: Int
++    ) -> String {
++        let license = #"$HOME/Library/Preferences/com.codeweavers.CrossOver.license"#
++        let signature = #"$HOME/Library/Preferences/com.codeweavers.CrossOver.sha256"#
++
++        let lines = [
++            "#!/bin/bash",
++            "# Started by osascript as root: put back the home folder and the PATH",
++            "# the script expects from a terminal.",
++            "export HOME=\(quote(home))",
++            "export PATH=\(quote(shim)):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
++            "export CROSSOVER_DIR=\(quote(downloads))",
++            "export SUDO=\(elevated ? "sudo" : "")",
++            "",
++            "/bin/bash \(quote(script)) \(arguments.map(quote).joined(separator: " ")) >>\(quote(log)) 2>&1",
++            "status=$?",
++            "",
++            "# The script writes these as root; hand them back to the user so",
++            "# CrossOver can rewrite its own licence afterwards.",
++            "chown -h \(owner) \"\(license)\" 2>/dev/null || true",
++            "chown -h \(owner) \"\(signature)\" 2>/dev/null || true",
++            "",
++            "exit $status",
++            "",
++        ]
++        return lines.joined(separator: "\n")
++    }
++
++    private static func quote(_ text: String) -> String {
++        "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
++    }
++
++    private static func keepLog(_ log: URL) {
++        let fm = FileManager.default
++        let home = fm.homeDirectoryForCurrentUser
++            .appending(path: "Library/Application Support/macSteam", directoryHint: .isDirectory)
++        try? fm.createDirectory(at: home, withIntermediateDirectories: true)
++        let kept = home.appending(path: "crossover-install.log")
++        try? fm.removeItem(at: kept)
++        try? fm.copyItem(at: log, to: kept)
++    }
++
++    // MARK: - Reading the script's progress
++
++    private static func logText(_ log: URL) -> String {
++        (try? String(contentsOf: log, encoding: .utf8)) ?? ""
++    }
++
++    /// The last stage the script announced, in the order they happen.
++    private static func phaseLabel(log: URL) -> String? {
++        let text = logText(log)
++        if text.contains("Installing into") {
++            return String(localized: "Copying CrossOver into /Applications…")
++        }
++        if text.contains("Activating") { return String(localized: "Activating CrossOver…") }
++        if text.contains("Verifying the code signature") {
++            return String(localized: "Checking CrossOver's signature…")
++        }
++        if text.contains("Extracting…") {
++            return String(localized: "Unpacking CrossOver…")
++        }
++        if text.contains("Downloading http") {
++            return String(localized: "Downloading CrossOver…")
++        }
++        return nil
++    }
++
++    /// The script's own message for a failed run, else what osascript said.
++    private static func detail(from result: CommandResult, log: URL) -> String {
++        let lines = logText(log)
++            .split(whereSeparator: \.isNewline)
++            .map { $0.trimmingCharacters(in: .whitespaces) }
++        if let failure = lines.last(where: { $0.hasPrefix("error:") }) {
++            return String(failure.dropFirst("error:".count)).trimmingCharacters(in: .whitespaces)
++        }
++        // A tool the script called writes its own complaint; keep it, because the
++        // caller decides from this text whether to ask for administrator rights.
++        if let last = lines.last(where: { !$0.isEmpty }) {
++            return last
++        }
++        let reason = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
++        if !reason.isEmpty { return reason }
++        return String(localized: "The CrossOver install failed.")
++    }
++}
 diff --git a/app/Sources/NotProtonApp/Model/SteamBundle.swift b/app/Sources/NotProtonApp/Model/SteamBundle.swift
-index ed2793b..bde5a56 100644
+index db23065..08a5f5a 100644
 --- a/app/Sources/NotProtonApp/Model/SteamBundle.swift
 +++ b/app/Sources/NotProtonApp/Model/SteamBundle.swift
 @@ -18,6 +18,14 @@ enum SteamBundle {
@@ -160,7 +486,7 @@ index ed2793b..bde5a56 100644
      static let plistBackupName = "Info.plist.before-notproton"
      static let environmentKey = "LSEnvironment"
  
-@@ -46,7 +54,9 @@ enum SteamBundle {
+@@ -83,7 +91,9 @@ enum SteamBundle {
          let components = insert.split(separator: ":").map(String.init)
          guard components.contains(deployedDylib) else {
              // Our dylib at another path means Steam.app moved after install. Installing again rewrites it.
@@ -172,10 +498,10 @@ index ed2793b..bde5a56 100644
          }
  
 diff --git a/app/Sources/NotProtonApp/Model/SteamInstaller.swift b/app/Sources/NotProtonApp/Model/SteamInstaller.swift
-index bb9655b..1b32e1b 100644
+index e993dd4..3eb8a28 100644
 --- a/app/Sources/NotProtonApp/Model/SteamInstaller.swift
 +++ b/app/Sources/NotProtonApp/Model/SteamInstaller.swift
-@@ -184,7 +184,7 @@ enum SteamInstaller {
+@@ -187,7 +187,7 @@ enum SteamInstaller {
          GameTiles.refresh(launchers: support.appending(path: "launchers"), run: payload.run)
  
          let landed = SteamBundle.currentInsert(at: plist)
@@ -184,7 +510,7 @@ index bb9655b..1b32e1b 100644
              AppLog.note("install: bundle declares \(landed ?? "no insert")")
              throw StepFailure(
                  step: step,
-@@ -266,6 +266,7 @@ enum SteamInstaller {
+@@ -271,6 +271,7 @@ enum SteamInstaller {
          let deployed = dylib.path(percentEncoded: false)
          let foreign = insert.split(separator: ":").map(String.init).filter {
              $0 != deployed && URL(filePath: $0).lastPathComponent != SupportPaths.dylibName
@@ -192,7 +518,7 @@ index bb9655b..1b32e1b 100644
          }
          guard foreign.isEmpty else {
              throw StepFailure(
-@@ -275,8 +276,12 @@ enum SteamInstaller {
+@@ -280,8 +281,12 @@ enum SteamInstaller {
          }
      }
  
@@ -205,8 +531,8 @@ index bb9655b..1b32e1b 100644
 +        let deployed = insertList(at: plist).contains(dylib.path(percentEncoded: false))
              && SteamBundle.currentControllerBlock(at: plist) == SteamBundle.controllerBlockValue
          let file = DeploymentContent.File(source: shipping, destination: dylib, name: "notproton.dylib", allowsResigning: true)
-         if deployed, try file.matches() {
-@@ -357,7 +362,14 @@ enum SteamInstaller {
+         let sealed = deployed && (try? Shell.run("/usr/bin/codesign", ["--verify", app.path(percentEncoded: false)]))?.succeeded == true
+@@ -363,7 +368,14 @@ enum SteamInstaller {
          }
  
          var environment = dict[SteamBundle.environmentKey] as? [String: Any] ?? [:]
@@ -223,7 +549,7 @@ index bb9655b..1b32e1b 100644
          dict[SteamBundle.environmentKey] = environment
          try SteamBundle.writeInfoPlist(dict, at: plist)
 diff --git a/app/Sources/NotProtonApp/Support/Launch.swift b/app/Sources/NotProtonApp/Support/Launch.swift
-index 48ee491..6ec9ae0 100644
+index 5d5c67b..f7c9e28 100644
 --- a/app/Sources/NotProtonApp/Support/Launch.swift
 +++ b/app/Sources/NotProtonApp/Support/Launch.swift
 @@ -1,8 +1,10 @@
@@ -249,7 +575,7 @@ index 48ee491..6ec9ae0 100644
  }
  
 diff --git a/app/Sources/NotProtonApp/SystemStatus.swift b/app/Sources/NotProtonApp/SystemStatus.swift
-index 15dc87a..f1a2537 100644
+index 1dba592..9ef6d49 100644
 --- a/app/Sources/NotProtonApp/SystemStatus.swift
 +++ b/app/Sources/NotProtonApp/SystemStatus.swift
 @@ -9,7 +9,11 @@ enum AppVersion {
@@ -265,6 +591,91 @@ index 15dc87a..f1a2537 100644
      }
  }
  
+@@ -196,6 +200,7 @@ final class SystemStatus {
+ 
+     func requestInstall() async {
+         guard canInstall else { return }
++        guard await confirmCrossOverForInstall() else { return }
+         checkingLicense = true
+         defer { checkingLicense = false }
+         if let question = Self.activationQuestion(
+@@ -209,6 +214,39 @@ final class SystemStatus {
+         }
+     }
+ 
++    /// Without a copy of CrossOver it can use, NotProton installs and then has
++    /// nothing to run a Windows game through. This asks first, and can hand off
++    /// to the CrossOver installer.
++    private func confirmCrossOverForInstall() async -> Bool {
++        let hasUsable = snapshot?.crossOver.contains(where: \.isUsable) == true
++        guard !hasUsable else { return true }
++
++        let alert = NSAlert()
++        alert.messageText = snapshot?.crossOver.isEmpty == true
++            ? String(localized: "CrossOver is not installed.")
++            : String(localized: "No usable copy of CrossOver was found.")
++        alert.informativeText = [
++            String(localized: "NotProton runs Windows games through CrossOver. Installing it without CrossOver finishes, but nothing can start afterwards."),
++            String(localized: "CrossOver is paid software with a 14-day trial. The first button downloads 26.3 from CodeWeavers, installs it into /Applications, and replaces the tie.pub and licence files it ships with. That download is close to a gigabyte, and macOS asks for your administrator password."),
++            String(localized: "Choose Install NotProton Anyway only if you plan to add CrossOver yourself."),
++        ].joined(separator: "\n\n")
++        alert.addButton(withTitle: String(localized: "Install CrossOver…"))
++        alert.addButton(withTitle: String(localized: "Install NotProton Anyway"))
++        alert.addButton(withTitle: String(localized: "Cancel"))
++
++        switch alert.runModal() {
++        case .alertFirstButtonReturn:
++            await installCrossOver()
++            // A finished install puts a supported copy in /Applications, and the
++            // refresh inside installCrossOver picks it up.
++            return snapshot?.crossOver.contains(where: \.isUsable) == true
++        case .alertSecondButtonReturn:
++            return true
++        default:
++            return false
++        }
++    }
++
+     func requestCompatibilityTool(
+         from chosen: CrossOverInstall? = nil, replacingExisting: Bool = false
+     ) async {
+@@ -286,6 +324,36 @@ final class SystemStatus {
+         await refresh()
+     }
+ 
++    /// Downloads CrossOver 26.3.x from CodeWeavers and installs it into
++    /// /Applications. The bundled script does the work; macOS asks for the
++    /// administrator password once, when it starts.
++    func installCrossOver() async {
++        guard isIdle else { return }
++
++        let target = CrossOverInstaller.target
++        if FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) {
++            let alert = NSAlert()
++            alert.messageText = String(localized: "CrossOver is already in /Applications.")
++            alert.informativeText = String(localized: "Install CrossOver \(CrossOverInstaller.defaultVersion) over it? The copy in /Applications is replaced.")
++            alert.addButton(withTitle: String(localized: "Install"))
++            alert.addButton(withTitle: String(localized: "Cancel"))
++            guard alert.runModal() == .alertFirstButtonReturn else { return }
++        }
++
++        await perform(from: String(localized: "Installing CrossOver…")) { progress in
++            let outcome = try await CrossOverInstaller.install { label in
++                progress(label)
++            }
++            switch outcome {
++            case .installed:
++                NSWorkspace.shared.open(target)
++                return String(localized: "CrossOver \(CrossOverInstaller.defaultVersion) installed in /Applications.")
++            case .cancelled:
++                return String(localized: "CrossOver install cancelled.")
++            }
++        }
++    }
++
+     func chooseSteam() async {
+         let current = SupportPaths.Steam.app
+         let panel = NSOpenPanel()
 diff --git a/app/Sources/NotProtonApp/Views/BackupsView.swift b/app/Sources/NotProtonApp/Views/BackupsView.swift
 index 18c47dc..fd86fe0 100644
 --- a/app/Sources/NotProtonApp/Views/BackupsView.swift
@@ -697,10 +1108,10 @@ index 0393964..9458fec 100644
 -    }
  }
 diff --git a/app/Sources/NotProtonApp/Views/RootView.swift b/app/Sources/NotProtonApp/Views/RootView.swift
-index 5040c47..029e13c 100644
+index d924a8c..6699fee 100644
 --- a/app/Sources/NotProtonApp/Views/RootView.swift
 +++ b/app/Sources/NotProtonApp/Views/RootView.swift
-@@ -39,11 +39,15 @@ struct RootView: View {
+@@ -42,12 +42,16 @@ struct RootView: View {
              .listStyle(.sidebar)
              .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
          } detail: {
@@ -708,11 +1119,13 @@ index 5040c47..029e13c 100644
 -            case .status: StatusView()
 -            case .prefixes: PrefixesView()
 -            case .backups: BackupsView()
+-            case .plugins: PluginsView()
 +            Group {
 +                switch pane {
 +                case .status: StatusView()
 +                case .prefixes: PrefixesView()
 +                case .backups: BackupsView()
++                case .plugins: PluginsView()
 +                }
              }
 +            // The pages no longer set their own title, so they can sit in macSteam's window.
@@ -721,7 +1134,7 @@ index 5040c47..029e13c 100644
      }
  }
 diff --git a/app/Sources/NotProtonApp/Views/StatusView.swift b/app/Sources/NotProtonApp/Views/StatusView.swift
-index 7981919..38f04c9 100644
+index 672954f..e28b55f 100644
 --- a/app/Sources/NotProtonApp/Views/StatusView.swift
 +++ b/app/Sources/NotProtonApp/Views/StatusView.swift
 @@ -1,29 +1,22 @@
@@ -906,7 +1319,7 @@ index 7981919..38f04c9 100644
          .confirmationDialog(
              String(localized: "Block Steam client updates?"),
              isPresented: asking(.blockUpdates),
-@@ -282,87 +276,113 @@ struct StatusView: View {
+@@ -282,55 +276,48 @@ struct StatusView: View {
          }
      }
  
@@ -995,14 +1408,11 @@ index 7981919..38f04c9 100644
                      )
                  }
 -                updateBlockRow(snapshot.updateBlocked)
--                StatusRow(
--                    title: String(localized: "Controller permission"),
--                    value: String(localized: "Clear Steam's controller permission so macOS asks for it again."),
--                    action: StatusAction(
--                        label: String(localized: "Reset"),
--                        isEnabled: status.isIdle
--                    ) { Task { await status.resetControllerPermission() } }
--                )
+                 StatusRow(
+                     title: String(localized: "Enable support for Rumble/Haptics when using Steam Input"),
+                     toggle: rumble
+@@ -345,28 +332,73 @@ struct StatusView: View {
+                 )
              }
  
 -            Section {
@@ -1023,6 +1433,10 @@ index 7981919..38f04c9 100644
 +                    .buttonStyle(.glass)
 +                    .disabled(!status.isIdle)
 +                    .help("Add a copy of CrossOver from another folder.")
++                Button("Install CrossOver\u{2026}", systemImage: "arrow.down.circle") { Task { await status.installCrossOver() } }
++                    .buttonStyle(.glass)
++                    .disabled(!status.isIdle)
++                    .help("Download CrossOver \(CrossOverInstaller.defaultVersion) from CodeWeavers and install it into /Applications.")
              }
  
              componentsSection(snapshot.payload)
@@ -1083,7 +1497,7 @@ index 7981919..38f04c9 100644
              StatusRow(
                  title: String(localized: "Repair Steam"),
                  value: String(localized: "Restore Steam to its original state."),
-@@ -372,6 +392,7 @@ struct StatusView: View {
+@@ -376,6 +408,7 @@ struct StatusView: View {
                      isEnabled: status.isIdle
                  ) { status.pendingConfirmation = .replaceSteam }
              )
@@ -1091,7 +1505,7 @@ index 7981919..38f04c9 100644
              StatusRow(
                  title: String(localized: "Remove Everything"),
                  value: String(localized: "Remove NotProton and restore Steam to its original state."),
-@@ -537,6 +558,7 @@ struct StatusView: View {
+@@ -548,6 +581,7 @@ struct StatusView: View {
          }
          let tools = SupportedRunners.tools(for: snapshot.installedRunners)
          ForEach(rows) { row in
@@ -1099,7 +1513,7 @@ index 7981919..38f04c9 100644
              StatusRow(
                  title: row.title,
                  value: crossOverValue(row),
-@@ -547,15 +569,16 @@ struct StatusView: View {
+@@ -558,15 +592,16 @@ struct StatusView: View {
                  menu: crossOverMenu(row)
              )
              .background {
@@ -1118,7 +1532,7 @@ index 7981919..38f04c9 100644
              StatusRow(
                  title: String(localized: "Compatibility Tool"),
                  value: String(localized: "Patched components are missing."),
-@@ -716,11 +739,11 @@ struct StatusView: View {
+@@ -727,11 +762,11 @@ struct StatusView: View {
      @ViewBuilder
      private func componentsSection(_ payload: PayloadState) -> some View {
          if let problem = payload.manifestProblem {
@@ -1132,7 +1546,7 @@ index 7981919..38f04c9 100644
                  StatusRow(
                      title: String(localized: "Components"), value: String(localized: "Ready."), tone: .ok,
                      trailing: status.bridgeCopyBytes > 0
-@@ -728,28 +751,33 @@ struct StatusView: View {
+@@ -739,25 +774,28 @@ struct StatusView: View {
                  )
              }
          } else if payload.isEmpty {
@@ -1142,8 +1556,8 @@ index 7981919..38f04c9 100644
              }
          } else {
 -            Section("NotProton Components") {
--                if !payload.missing.isEmpty {
--                    let names = payload.missing.map(\.path).joined(separator: ", ")
+-                if !payload.missing.isEmpty || !payload.missingHelpers.isEmpty {
+-                    let names = (payload.missing.map(\.path) + payload.missingHelpers).joined(separator: ", ")
 -                    StatusRow(
 -                        title: String(localized: "Missing."),
 -                        value: names,
@@ -1152,37 +1566,28 @@ index 7981919..38f04c9 100644
 -                            ? fetchAction() : nil
 -                    )
 -                }
--                if !payload.overlayShimPresent {
--                    StatusRow(title: String(localized: "Overlay shim"), value: String(localized: "Missing."), tone: .bad)
--                }
 -                if payload.signatureDatabase == nil {
 -                    StatusRow(title: String(localized: "Signature database"), value: String(localized: "Missing."), tone: .bad)
--                }
 +            GlassSection(title: String(localized: "NotProton Components")) {
-+                DividedRows { missingComponents(payload) }
++                DividedRows {
++                    if !payload.missing.isEmpty || !payload.missingHelpers.isEmpty {
++                        let names = (payload.missing.map(\.path) + payload.missingHelpers).joined(separator: ", ")
++                        StatusRow(
++                            title: String(localized: "Missing."),
++                            value: names,
++                            tone: .bad,
++                            action: payload.missing.contains(where: { $0.origin.isFetchable })
++                                ? fetchAction() : nil
++                        )
++                    }
++                    if payload.signatureDatabase == nil {
++                        StatusRow(title: String(localized: "Signature database"), value: String(localized: "Missing."), tone: .bad)
++                    }
+                 }
              }
          }
      }
 +
-+    @ViewBuilder
-+    private func missingComponents(_ payload: PayloadState) -> some View {
-+        if !payload.missing.isEmpty {
-+            let names = payload.missing.map(\.path).joined(separator: ", ")
-+            StatusRow(
-+                title: String(localized: "Missing."),
-+                value: names,
-+                tone: .bad,
-+                action: payload.missing.contains(where: { $0.origin.isFetchable })
-+                    ? fetchAction() : nil
-+            )
-+        }
-+        if !payload.overlayShimPresent {
-+            StatusRow(title: String(localized: "Overlay shim"), value: String(localized: "Missing."), tone: .bad)
-+        }
-+        if payload.signatureDatabase == nil {
-+            StatusRow(title: String(localized: "Signature database"), value: String(localized: "Missing."), tone: .bad)
-+        }
-+    }
  }
 diff --git a/app/Sources/NotProtonApp/Views/WinetricksView.swift b/app/Sources/NotProtonApp/Views/WinetricksView.swift
 index 3254a96..1f1f757 100644

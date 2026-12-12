@@ -6,6 +6,10 @@ SRC="${1:-$(dirname "$0")/../feats/compat_run.sh}"
 
 body=$(sed -n '/^target="\$1"$/,/^fi$/p' "$SRC")
 [ -n "$body" ] || { echo "FAIL: the launch routing not found in $SRC"; exit 1; }
+loader=$(sed -n '/^np_loader() {$/,/^}$/p' "$SRC")
+[ -n "$loader" ] || { echo "FAIL: np_loader not found in $SRC"; exit 1; }
+body="$loader
+$body"
 case "$body" in
   *'case "$verb" in'*) ;;
   *) echo "FAIL: the routing no longer decides on the verb"; exit 1 ;;
@@ -26,7 +30,7 @@ ok() { printf '  ok    %s\n' "$1"; }
 bad() { printf '  FAIL  %s\n         want [%s]\n         got  [%s]\n' "$1" "$2" "$3"; fails=$((fails + 1)); }
 is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "$2" "$3"; fi; }
 
-shim='C:\Program Files (x86)\Steam\steam.exe'
+shim='c:\windows\system32\steam.exe'
 url='steam2ea://launchgame/1222670?platform=steam&theme=ts4'
 
 case_dir=""
@@ -36,7 +40,7 @@ route() {
 	case_dir=$(mktemp -d "$work/case.XXXXXX")
 	: > "$case_dir/calls"
 	: > "$case_dir/log"
-	env WINELOADER="$work/wine" STEAM_COMPAT_INSTALL_PATH=/g \
+	env WINELOADER="$work/wine" STEAM_COMPAT_INSTALL_PATH=/g SteamGameId="${game_id-}" \
 		FAKE_STATUS="${FAKE_STATUS:-0}" FAKE_CALLS="$case_dir/calls" \
 		log="$case_dir/log" body="$body" verb="$verb" \
 		sh -ec 'eval "$body"; echo "fell through foreground=$foreground"' \
@@ -61,6 +65,16 @@ is "run puts steam.exe in front of the helper" \
 route run "$url"
 is "a URL reaches the shim rather than the loader" "$shim $url" "$(calls)"
 
+echo "== Proton's exceptions start from the Steam folder"
+for game_id in 311210 1985810 1549250; do
+	route run /c/helper.exe
+	is "$game_id uses the Steam folder's steam.exe" 'c:\Program Files (x86)\Steam\steam.exe /c/helper.exe' "$(calls)"
+done
+game_id=3112100
+route run /c/helper.exe
+is "a longer id is not an exception" "$shim /c/helper.exe" "$(calls)"
+unset game_id
+
 echo "== runinprefix keeps the raw loader"
 route runinprefix /c/tool.exe --flag
 is "no shim in front" "/c/tool.exe --flag" "$(calls)"
@@ -75,7 +89,7 @@ route run '/c/My Helper/helper.exe' '--opt=a b'
 is "quoting survives the shim" "$shim /c/My Helper/helper.exe --opt=a b" "$(calls)"
 
 echo "== only the game itself is given an app id"
-ids=$(sed -n '/^app_id="\$STEAM_COMPAT_APP_ID"$/,/^esac$/p' "$SRC")
+ids=$(sed -n '/^shortcut_game_id() {/,/^}$/p; /^app_id="\$STEAM_COMPAT_APP_ID"$/,/^esac$/p' "$SRC")
 [ -n "$ids" ] || { echo "FAIL: the app id block not found in $SRC"; exit 1; }
 gameid() {
 	env -u SteamAppId -u SteamGameId verb="$1" STEAM_COMPAT_APP_ID=1222670 \

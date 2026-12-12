@@ -125,6 +125,27 @@ AppID 480 and OnlineFix's networking loaded. Live online play is not confirmed b
 test, so check one before inviting a friend.
 ```
 
+## NotProton is upstream, and it moves (12 December 2026)
+
+The installed Wine loader, the Steam bridge and the detours that match each Steam build all
+come from NotProton, so "support the newest Steam" means "ship the newest NotProton".
+`build.sh` now asks GitHub for the newest release (`NP_TAG="auto"`, falling back to the pinned
+tag), a local NotProton only replaces the bundled parts when it is actually newer, and a
+version that is merely different no longer stops the build or the install. The bundled parts
+are 1.3.1, whose `Resources/detour*` bins cover Steam builds 41069, 41073, 41303 and 41428
+plus CrossOver 26.3.
+
+Two things about 1.3.1 that matter here:
+
+- Upstream adopted the whole-path launch fix (`np_launch_exe`), so
+  `patches/notproton-run-whole-path.patch` is gone and that behaviour is now theirs.
+- Upstream **dropped** the OnlineFix block from the runner. Without it an OnlineFix game gets
+  Wine's own `winmm`/`winhttp`/`version` and never loads its proxy chain, so
+  `patches/notproton-run-onlinefix.patch` puts the block back: it scans the game folder (and
+  `*/Binaries/Win64` for UE projects), exports `WINEDLLOVERRIDES=…=n,b`, and supports the
+  per-game `.macsteam-winelog` file. Keep that patch while the runner upstream stays silent
+  about OnlineFix.
+
 ## The Photon problem, precisely
 
 Photon runs on a per game application registered with Exit Games, and that application
