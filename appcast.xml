@@ -5,6 +5,39 @@
     <description>Combined macSteam + NotProton releases. Add each one with scripts/appcast-add.sh.</description>
     <language>en</language>
     <item>
+      <title>Version 0.8.24</title>
+      <pubDate>Sat, 12 Dec 2026 14:26:04 GMT</pubDate>
+      <sparkle:version>0.8.24</sparkle:version>
+      <sparkle:shortVersionString>0.8.24</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<div style="white-space: pre-wrap">## macSteam and NotProton as one pinned pair
+
+NotProton is not a plug-in you can update on its own: macSteam&#x27;s pages are Swift that calls
+NotProton&#x27;s own types, and NotProton carries the Wine loader, the symbol profiles for a given
+Steam client build and the ntdll detours for a given CrossOver build. So the two halves now
+ship pinned together — `notproton/payload-version` names the NotProton whose prebuilt parts
+are in the tree, and the integration is patched onto that same version and compiled against it.
+
+`./build.sh --notproton-latest` takes a newer release of **both** halves at once (source from
+GitHub, components from that release&#x27;s zip), so a build can&#x27;t end up made for one NotProton
+and shipped with another. If they ever disagree, the build says so instead of going quiet.
+
+## What 1.3.1 brings
+
+The bundled parts are NotProton **1.3.1**: its new plugin host, `ownlaunch` helper and Plugins
+pane, the symbol profiles that carry support for current Steam client builds, the ntdll
+detours for the pinned CrossOver builds (26.3 and the 2026 previews), and the OnlineFix
+overrides in the runner, without which OnlineFix games get Wine&#x27;s own `winmm`/`winhttp`/
+`version` and never load their proxy chain.
+
+Nothing on screen changes in this release; it is the same app the 1.3.1 upgrade produced, with
+the build made honest about which half is which.</div>]]></description>
+      <enclosure url="https://github.com/Falhoo/macsteam/releases/download/v0.8.24/macSteam-0.8.24.dmg"
+                 type="application/octet-stream"
+                 sparkle:edSignature="7i7uHWXQOqeHAQu2pmPsoqmBXiLAzWTgr/SVo3Kwe+r+ss3LDSYKfuqTSYM8N2czeqGLREPdaMn4NQ03id7pAQ=="
+                 length="82476659" />
+    </item>
+    <item>
       <title>Version 0.8.23</title>
       <pubDate>Sat, 12 Dec 2026 11:35:33 GMT</pubDate>
       <sparkle:version>0.8.23</sparkle:version>
